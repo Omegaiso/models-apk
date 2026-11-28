@@ -64,6 +64,7 @@ models-apk/
 | `src/emulator.rs` | `AndroidEmulator`: `checks`, `start`, `stop`, `status`, `ensure_running`, `is_online`; flags de QEMU, quickboot y cold boot. |
 | `src/adb.rs` | Cliente ADB con timeout, serial propio, `install`, `shell`, `list_packages`, `pull`. |
 | `src/scrcpy.rs` | `ScrcpyOptions`, `ScrcpySession`: spawn, logs, PID, `wait`, `kill`; argumentos de display y `SDL_APP_ID`. |
+| `src/display.rs` | Descubre `DISPLAY`/`WAYLAND_DISPLAY` si el daemon arrancó sin el entorno gráfico. |
 | `src/error.rs` | Errores del motor. |
 
 ### `apkstart-app`
@@ -107,6 +108,7 @@ apkstart sync [--refresh] [--if-running] [--quiet]
 apkstart runtime start|stop|restart|status
 apkstart peripherals [--json] [--camera-back MODE] [--camera-front MODE]
                     [--host-audio on|off] [--gamepad on|off]
+                    [--test audio|microphone|camera|gamepad|clipboard]
 apkstart install [--launch] <apk>
 apkstart launch [--title] [--size] [--dpi] <package>
 apkstart list [--json]

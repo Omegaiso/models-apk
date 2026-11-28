@@ -65,6 +65,7 @@ impl ScrcpySession {
         let stderr = log.try_clone()?;
 
         let mut command = Command::new(&config.scrcpy_path);
+        crate::display::apply(&mut command);
         command
             .arg("-s")
             .arg(adb_serial)

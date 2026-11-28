@@ -140,6 +140,11 @@ abre en Inicio.
 apkstart peripherals                       # estado y configuración
 apkstart peripherals --json                # consumo de la UI
 apkstart peripherals --camera-back webcam0
+apkstart peripherals --test audio
+apkstart peripherals --test microphone
+apkstart peripherals --test camera
+apkstart peripherals --test gamepad
+apkstart peripherals --test clipboard
 apkstart runtime restart
 ```
 

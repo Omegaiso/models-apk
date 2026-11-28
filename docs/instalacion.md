@@ -136,6 +136,21 @@ apkstart peripherals --gamepad off
 apkstart runtime restart                 # aplica cámara y micrófono
 ```
 
+Cada tarjeta de **Ajustes → Periféricos** tiene un botón **Probar**, y las mismas
+pruebas están en el CLI:
+
+```bash
+apkstart peripherals --test audio       # tono en la salida del host
+apkstart peripherals --test microphone  # graba 2 s y los reproduce
+apkstart peripherals --test camera      # abre la app Camera de Android
+apkstart peripherals --test gamepad     # lee eventos del mando del host (6 s)
+apkstart peripherals --test clipboard   # copia un texto para pegar en Android
+```
+
+Las pruebas de audio y micrófono verifican el **host** (PipeWire/PulseAudio); la
+cámara y el gamepad permiten comprobar el camino hacia Android. La prueba de
+portapapeles copia un texto en el host para pegarlo con Ctrl+V en la app Android.
+
 - **Cámara**: `emulator -webcam-list` muestra las webcams disponibles
   (`webcam0`, `webcam1`, …). El modo `emulated` usa la escena falsa del emulador.
   Una webcam no puede usarse simultáneamente como trasera y frontal.
@@ -212,7 +227,7 @@ Los paquetes de distro deben ejecutar el hook de binfmt en `postinst` y
 | La ventana se abre en otro monitor | KWin decide la posición en Wayland | Moverla manualmente; foco multi-monitor pendiente. |
 | La cámara sale negra | Webcam no seleccionada o en uso | `apkstart peripherals --camera-back webcam0` y `runtime restart`. |
 | El micrófono no captura | Backend de audio del emulador | Revisar `QEMU_AUDIO_IN_DRV=alsa`; probar otra fuente en PipeWire. |
-| El gamepad no aparece | UHID o mando no visible | Android 12+; conectar antes de abrir la app. |
+| El gamepad no aparece | UHID o mando no visible | Android 12+; conectar antes de abrir la app; usa **Probar mando**. |
 | UI de ajustes no abre | Falta GTK/libadwaita o el binario | `cargo build -p apkstart-settings`; ejecutar desde terminal para ver el error. |
 
 Para un informe de bug, adjunta:

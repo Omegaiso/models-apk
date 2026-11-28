@@ -238,6 +238,7 @@ impl AndroidEmulator {
         );
 
         let mut command = Command::new(&self.config.emulator_path);
+        crate::display::apply(&mut command);
         command
             .env("ANDROID_ADB_SERVER_PORT", self.config.adb_port.to_string())
             .arg("-avd")

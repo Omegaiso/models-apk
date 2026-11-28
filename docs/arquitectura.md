@@ -76,6 +76,7 @@ El detalle de archivos está en [estructura.md](estructura.md).
 2. `Manager` toma el mutex `operation` para serializar install/sync/runtime.
 3. `AndroidEmulator::start()`:
    - comprueba `/dev/kvm`, `adb`, `emulator`, AVD y `scrcpy-server`;
+   - si faltan `DISPLAY`/`WAYLAND_DISPLAY`, `display.rs` los deduce de los sockets de la sesión;
    - arranca `emulator -avd <avd> -no-window -gpu <modo> -accel on`;
    - espera `sys.boot_completed=1` con timeout de 180 s;
    - deja el runtime en estado `running`.
@@ -187,6 +188,11 @@ usa `apkstart peripherals --json` para el estado y escribe los cambios con
 Límites: una webcam no se puede usar a la vez como trasera y frontal; UHID
 necesita Android 12+ y el mando visible en `/dev/input`; el micrófono depende del
 backend de audio del host (PipeWire/PulseAudio).
+
+**Pruebas integradas:** `apkstart peripherals --test audio|microphone|camera|gamepad|clipboard`.
+Audio y micrófono prueban el host; camera abre `com.android.camera2` en una
+ventana; gamepad lee los eventos de `/dev/input/js*`; clipboard copia un texto de
+prueba. La UI expone las mismas acciones como botones **Probar** en cada tarjeta.
 
 ## 6. Sincronización con el escritorio
 

@@ -29,7 +29,7 @@ Sin Electron, sin Node y sin el escritorio Android.
 - Crea la entrada `.desktop`, el icono y la **categoría freedesktop** correcta.
 - Sincroniza cada 15 s las apps instaladas dentro de Android (por ejemplo desde F-Droid).
 - Ofrece una UI de ajustes con estado del runtime, apps, CPU/RAM/GPU, integración y logs.
-- **Periféricos**: audio y portapapeles con scrcpy, cámara del host, micrófono del host y gamepad UHID, configurables desde Ajustes.
+- **Periféricos**: audio y portapapeles con scrcpy, cámara del host, micrófono del host y gamepad UHID, configurables y con botón **Probar** en cada tarjeta de Ajustes.
 
 ## Capturas
 
@@ -158,6 +158,7 @@ apkstart stop org.fdroid.fdroid        # cierra su ventana
 apkstart sync                          # trae apps instaladas dentro de Android
 apkstart peripherals                    # cámara, micrófono y gamepad
 apkstart peripherals --camera-back webcam0
+apkstart peripherals --test audio       # también: microphone, camera, gamepad, clipboard
 apkstart runtime restart               # aplica cámara/micrófono
 apkstart-settings                      # UI de ajustes
 apkstart doctor                        # diagnóstico

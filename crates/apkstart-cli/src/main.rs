@@ -105,6 +105,9 @@ enum Command {
         /// Gamepad UHID: on/off.
         #[arg(long)]
         gamepad: Option<String>,
+        /// Prueba un periférico: audio, microphone, camera, gamepad o clipboard.
+        #[arg(long)]
+        test: Option<String>,
     },
     /// Muestra la ruta de configuración y el estado de la UI de ajustes.
     Settings,
@@ -165,6 +168,7 @@ async fn run(cli: Cli) -> Result<()> {
             camera_front,
             host_audio,
             gamepad,
+            test,
         } => {
             peripherals(
                 &config,
@@ -173,6 +177,7 @@ async fn run(cli: Cli) -> Result<()> {
                 camera_front,
                 host_audio,
                 gamepad,
+                test,
             )
             .await
         }
@@ -812,6 +817,7 @@ async fn peripherals(
     camera_front: Option<String>,
     host_audio: Option<String>,
     gamepad: Option<String>,
+    test: Option<String>,
 ) -> Result<()> {
     let mut config = config.clone();
     let mut changed = false;
@@ -835,6 +841,10 @@ async fn peripherals(
         config
             .save_peripheral_settings()
             .context("guardando ajustes de periféricos")?;
+    }
+
+    if let Some(target) = test {
+        return run_peripheral_test(&config, &target).await;
     }
 
     let webcams = list_webcams(&config);
@@ -919,6 +929,201 @@ async fn peripherals(
         );
     }
     Ok(())
+}
+
+async fn run_peripheral_test(config: &Config, target: &str) -> Result<()> {
+    match target.trim().to_ascii_lowercase().as_str() {
+        "audio" => test_audio(),
+        "microphone" | "mic" | "micro" => test_microphone(),
+        "camera" | "camara" | "cámara" => {
+            let _ = daemon::stop_app("com.android.camera2").await;
+            launch(config, "com.android.camera2".to_string(), None, None, None).await
+        }
+        "gamepad" | "mando" => test_gamepad(),
+        "clipboard" | "portapapeles" => test_clipboard(),
+        other => bail!(
+            "prueba desconocida: {other} (usa audio, microphone, camera, gamepad o clipboard)"
+        ),
+    }
+}
+
+fn test_audio() -> Result<()> {
+    let path = std::env::temp_dir().join("apkstart-test-tone.wav");
+    write_test_tone(&path)?;
+    let result = play_wav(&path);
+    let _ = fs::remove_file(&path);
+    result?;
+    println!("Tono de prueba reproducido en la salida de audio del host.");
+    Ok(())
+}
+
+fn write_test_tone(path: &Path) -> Result<()> {
+    let sample_rate = 48_000u32;
+    let samples = sample_rate * 7 / 10;
+    let data_len = samples * 2;
+    let mut data = Vec::with_capacity(44 + data_len as usize);
+    data.extend_from_slice(b"RIFF");
+    data.extend_from_slice(&(36 + data_len).to_le_bytes());
+    data.extend_from_slice(b"WAVEfmt ");
+    data.extend_from_slice(&16u32.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&sample_rate.to_le_bytes());
+    data.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    data.extend_from_slice(&2u16.to_le_bytes());
+    data.extend_from_slice(&16u16.to_le_bytes());
+    data.extend_from_slice(b"data");
+    data.extend_from_slice(&data_len.to_le_bytes());
+    for index in 0..samples {
+        let time = index as f32 / sample_rate as f32;
+        let fade = (1.0 - index as f32 / samples as f32).min(1.0);
+        let sample =
+            ((time * 440.0 * 2.0 * std::f32::consts::PI).sin() * 0.25 * fade * i16::MAX as f32)
+                as i16;
+        data.extend_from_slice(&sample.to_le_bytes());
+    }
+    fs::write(path, data)?;
+    Ok(())
+}
+
+fn play_wav(path: &Path) -> Result<()> {
+    for player in ["paplay", "pw-play", "aplay"] {
+        if let Ok(status) = ProcessCommand::new(player).arg(path).status()
+            && status.success()
+        {
+            return Ok(());
+        }
+    }
+    bail!("no se pudo reproducir el tono (instala paplay, pw-play o aplay)")
+}
+
+fn test_microphone() -> Result<()> {
+    let path = std::env::temp_dir().join("apkstart-test-mic.wav");
+    let recorded = ProcessCommand::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "pulse",
+            "-i",
+            "default",
+            "-t",
+            "2",
+            "-y",
+        ])
+        .arg(&path)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !recorded {
+        let status = ProcessCommand::new("timeout")
+            .args([
+                "3",
+                "parecord",
+                "--format=s16le",
+                "--rate=48000",
+                "--channels=1",
+                "--file-format=wav",
+            ])
+            .arg(&path)
+            .status();
+        if !matches!(status, Ok(status) if status.success() || status.code() == Some(124)) {
+            let _ = fs::remove_file(&path);
+            bail!("no se pudo grabar del micrófono (instala ffmpeg o parecord)");
+        }
+    }
+    let size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    if size <= 44 {
+        let _ = fs::remove_file(&path);
+        bail!("la grabación quedó vacía; revisa la fuente por defecto de PipeWire/PulseAudio");
+    }
+    let result = play_wav(&path);
+    let _ = fs::remove_file(&path);
+    result?;
+    println!("Grabación de prueba del micrófono reproducida.");
+    Ok(())
+}
+
+fn find_js_device() -> Option<PathBuf> {
+    let entries = fs::read_dir("/dev/input").ok()?;
+    let mut devices = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.starts_with("js"))
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    devices.sort();
+    devices.into_iter().next()
+}
+
+fn parse_joystick_events(bytes: &[u8]) -> Vec<String> {
+    let mut events = Vec::new();
+    for chunk in bytes.as_chunks::<8>().0 {
+        let value = i16::from_le_bytes([chunk[4], chunk[5]]);
+        let kind = chunk[6];
+        let number = chunk[7];
+        let description = match kind {
+            0x01 => format!(
+                "Botón {number}: {}",
+                if value == 0 { "soltado" } else { "pulsado" }
+            ),
+            0x02 => format!("Eje {number}: {value}"),
+            _ => format!("Evento {kind} #{number}: {value}"),
+        };
+        events.push(description);
+    }
+    events
+}
+
+fn test_gamepad() -> Result<()> {
+    let Some(device) = find_js_device() else {
+        bail!("no hay ningún gamepad en /dev/input/js*");
+    };
+    println!("Mueve el mando durante 6 s ({})...", device.display());
+    let output = ProcessCommand::new("timeout")
+        .args(["6", "cat"])
+        .arg(&device)
+        .output()
+        .context("leyendo el gamepad")?;
+    let events = parse_joystick_events(&output.stdout);
+    if events.is_empty() {
+        println!("No se recibieron eventos. ¿Está el mando conectado y despierto?");
+    } else {
+        println!("Eventos detectados: {}", events.len());
+        for event in events.iter().take(12) {
+            println!("  {event}");
+        }
+    }
+    Ok(())
+}
+
+fn test_clipboard() -> Result<()> {
+    let text = "models-apk: prueba de portapapeles";
+    if let Ok(status) = ProcessCommand::new("qdbus6")
+        .args(["org.kde.klipper", "/klipper", "setClipboardContents", text])
+        .status()
+        && status.success()
+    {
+        println!("Texto copiado con Klipper. Pégalo en Android con Ctrl+V.");
+        return Ok(());
+    }
+    for (program, args) in [
+        ("wl-copy", vec![text]),
+        ("xclip", vec!["-selection", "clipboard", text]),
+        ("xsel", vec!["--clipboard", "--input", text]),
+    ] {
+        if let Ok(mut child) = ProcessCommand::new(program).args(&args).spawn() {
+            let _ = child.wait();
+            println!("Texto copiado con {program}. Pégalo en Android con Ctrl+V.");
+            return Ok(());
+        }
+    }
+    bail!("no hay herramienta de portapapeles (Klipper, wl-copy, xclip o xsel)")
 }
 
 fn parse_toggle(value: &str) -> Result<bool> {

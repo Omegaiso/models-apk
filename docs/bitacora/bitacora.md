@@ -413,6 +413,8 @@
 - **CLI**: nuevo `apkstart peripherals` (texto y `--json`) con `--camera-back`, `--camera-front`, `--host-audio on|off` y `--gamepad on|off`; `runtime restart` reinicia para aplicar cámara/micrófono. Los ajustes se guardan en `config.toml` conservando el resto de claves.
 - **Daemon**: recarga la configuración en `start_runtime` y `launch` (`fresh_config`), así los cambios se aplican sin reiniciar `apkstartd`.
 - **UI**: la página Periféricos pasa de tarjetas estáticas a controles reales. Arriba, `AdwComboRow` para cámara trasera/frontal y `AdwSwitchRow` para micrófono/gamepad; debajo, estado detectado (servidor de audio, fuente por defecto, webcams, mandos) y botón **Reiniciar Android** con confirmación. El gamepad se aplica a la próxima ventana; cámara y micrófono, al reiniciar.
+- **Robustez de sesión gráfica**: si `apkstartd` arranca antes de que el escritorio exporte `DISPLAY`/`WAYLAND_DISPLAY`, `apkstart-engine/src/display.rs` los descubre desde `/tmp/.X11-unix/X*` y `$XDG_RUNTIME_DIR/wayland-*` y los pasa al emulador y a scrcpy. Verificado con `env -u DISPLAY -u WAYLAND_DISPLAY apkstart runtime start`.
+- **Pruebas integradas**: cada tarjeta tiene botón **Probar** y el CLI añade `--test audio|microphone|camera|gamepad|clipboard`. Audio reproduce un tono; micrófono graba 2 s y los reproduce; camera abre `com.android.camera2`; gamepad lee eventos de `/dev/input/js*` en un diálogo; clipboard copia un texto de prueba con Klipper/wl-copy/xclip. Audio, micrófono y portapapeles verificados en el host; cámara verificada con la webcam; gamepad sin hardware.
 - **Pendiente**: prueba audible del micrófono con una app de grabación, prueba con un mando físico y USB (fuera del MVP). La cámara frontal y trasera no pueden compartir la misma webcam.
 
 ---

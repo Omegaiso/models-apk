@@ -1,4 +1,5 @@
 pub mod adb;
+mod display;
 pub mod emulator;
 pub mod error;
 pub mod scrcpy;

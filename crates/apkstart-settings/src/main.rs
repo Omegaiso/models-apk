@@ -3,8 +3,9 @@ mod ui;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -1066,6 +1067,49 @@ fn build_peripherals(tx: &Sender<Msg>, window: &gtk::ApplicationWindow) -> Perip
     ui::set_pill(&usb_pill, "no soportado", "hot");
     usb_value.set_text("USB host");
     usb_sub.set_text("Fuera del alcance del MVP.");
+
+    add_test_button(
+        &audio_card,
+        "Probar sonido",
+        "Reproduce un tono en la salida de audio del host.",
+        tx,
+        &["peripherals", "--test", "audio"],
+    );
+    add_test_button(
+        &mic_card,
+        "Grabar y oír",
+        "Graba 2 s del micrófono del host y los reproduce.",
+        tx,
+        &["peripherals", "--test", "microphone"],
+    );
+    add_test_button(
+        &camera_card,
+        "Abrir cámara",
+        "Abre la app Camera de Android con la cámara configurada.",
+        tx,
+        &["peripherals", "--test", "camera"],
+    );
+    let gamepad_test = gtk::Button::with_label("Probar mando");
+    gamepad_test.add_css_class("flat");
+    gamepad_test.set_halign(gtk::Align::Start);
+    gamepad_test.set_tooltip_text(Some("Lee los eventos del gamepad del host en una ventana."));
+    let window_for_pad = window.clone();
+    gamepad_test.connect_clicked(move |_| open_gamepad_test(&window_for_pad));
+    gamepad_card.append(&gamepad_test);
+    add_test_button(
+        &clipboard_card,
+        "Copiar texto",
+        "Copia un texto de prueba al portapapeles del host para pegarlo en Android.",
+        tx,
+        &["peripherals", "--test", "clipboard"],
+    );
+    let usb_test = gtk::Button::with_label("No disponible");
+    usb_test.add_css_class("flat");
+    usb_test.set_halign(gtk::Align::Start);
+    usb_test.set_sensitive(false);
+    usb_test.set_tooltip_text(Some("USB host no está soportado en el MVP."));
+    usb_card.append(&usb_test);
+
     for card in [
         &audio_card,
         &mic_card,
@@ -1400,6 +1444,158 @@ fn fill_peripherals(page: &PeripheralsPage, json: &str) {
     );
 }
 
+fn add_test_button(card: &gtk::Box, label: &str, tooltip: &str, tx: &Sender<Msg>, args: &[&str]) {
+    let button = gtk::Button::with_label(label);
+    button.add_css_class("flat");
+    button.set_halign(gtk::Align::Start);
+    button.set_tooltip_text(Some(tooltip));
+    let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let tx = tx.clone();
+    button.connect_clicked(move |_| {
+        let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+        spawn_action(tx.clone(), &refs);
+    });
+    card.append(&button);
+}
+
+fn open_gamepad_test(window: &gtk::ApplicationWindow) {
+    let dialog = adw::Window::builder()
+        .title("Test de gamepad")
+        .transient_for(window)
+        .modal(true)
+        .default_width(560)
+        .default_height(380)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    let close = gtk::Button::with_label("Cerrar");
+    header.pack_end(&close);
+    toolbar.add_top_bar(&header);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.set_margin_top(16);
+    content.set_margin_bottom(16);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
+    content.append(&ui::note(
+        "Mueve los sticks y pulsa botones. La prueba lee el mando del host durante 8 s.",
+    ));
+    let view = gtk::TextView::new();
+    view.set_editable(false);
+    view.set_monospace(true);
+    view.set_wrap_mode(gtk::WrapMode::WordChar);
+    view.set_top_margin(8);
+    view.set_bottom_margin(8);
+    view.set_left_margin(8);
+    view.set_right_margin(8);
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&view)
+        .build();
+    content.append(&scrolled);
+    toolbar.set_content(Some(&content));
+    dialog.set_content(Some(&toolbar));
+
+    let buffer = view.buffer();
+    let (tx, rx) = mpsc::channel::<String>();
+    thread::spawn(move || monitor_gamepad(tx));
+    gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
+        loop {
+            match rx.try_recv() {
+                Ok(line) if line == "__END__" => return gtk::glib::ControlFlow::Break,
+                Ok(line) => {
+                    buffer.insert(&mut buffer.end_iter(), &format!("{line}\n"));
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return gtk::glib::ControlFlow::Break;
+                }
+            }
+        }
+        gtk::glib::ControlFlow::Continue
+    });
+    let dialog_for_close = dialog.clone();
+    close.connect_clicked(move |_| dialog_for_close.close());
+    dialog.present();
+}
+
+fn monitor_gamepad(tx: Sender<String>) {
+    let Some(device) = find_js_device() else {
+        let _ = tx.send("No se detectó ningún gamepad en /dev/input/js*.".to_string());
+        let _ = tx.send("Conecta el mando y vuelve a probar.".to_string());
+        let _ = tx.send("__END__".to_string());
+        return;
+    };
+    let _ = tx.send(format!("Leyendo {} durante 8 s...", device.display()));
+    let has_stdbuf = Command::new("stdbuf")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+    let mut command = Command::new("timeout");
+    if has_stdbuf {
+        command.args(["8", "stdbuf", "-o0", "cat"]);
+    } else {
+        command.args(["8", "cat"]);
+    }
+    command
+        .arg(&device)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        let _ = tx.send("No se pudo leer el gamepad.".to_string());
+        let _ = tx.send("__END__".to_string());
+        return;
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = tx.send("No se pudo abrir la salida del gamepad.".to_string());
+        let _ = tx.send("__END__".to_string());
+        return;
+    };
+    let mut event = [0u8; 8];
+    let mut count = 0;
+    while stdout.read_exact(&mut event).is_ok() {
+        let value = i16::from_le_bytes([event[4], event[5]]);
+        let line = match event[6] {
+            0x01 => format!(
+                "Botón {}: {}",
+                event[7],
+                if value == 0 { "soltado" } else { "pulsado" }
+            ),
+            0x02 => format!("Eje {}: {}", event[7], value),
+            kind => format!("Evento {kind} #{}: {value}", event[7]),
+        };
+        let _ = tx.send(line);
+        count += 1;
+        if count >= 60 {
+            break;
+        }
+    }
+    if count == 0 {
+        let _ =
+            tx.send("No se recibieron eventos. ¿Está el mando conectado y despierto?".to_string());
+    }
+    let _ = tx.send("__END__".to_string());
+    let _ = child.wait();
+}
+
+fn find_js_device() -> Option<PathBuf> {
+    let mut devices = fs::read_dir("/dev/input")
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.starts_with("js"))
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    devices.sort();
+    devices.into_iter().next()
+}
+
 fn build_integration(tx: &Sender<Msg>) -> IntegrationPage {
     let body = ui::page_body();
     let head = ui::header(
@@ -1713,7 +1909,7 @@ fn build_about() -> gtk::Widget {
         (
             "PERIFÉRICOS",
             "Cámara, micro y gamepad",
-            "Controles en Periféricos; cámara verificada con webcam; micro y gamepad pendientes de prueba audible/física.",
+            "Controles y pruebas integradas; cámara verificada; micro y gamepad pendientes de prueba audible/física.",
             "parcial",
             "warn",
         ),
