@@ -5,10 +5,22 @@
 ```bash
 git clone https://github.com/Omegaiso/models-apk.git
 cd models-apk
-cargo build --release --locked
+./install.sh                           # compila en release si falta y pide sudo
+# o: PREFIX=/usr sudo packaging/install.sh   (si ya compilaste)
+```
 
-sudo packaging/install.sh              # /usr/local
-# o: PREFIX=/usr sudo packaging/install.sh
+También se puede instalar en una línea desde cualquier directorio:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Omegaiso/models-apk/main/install.sh | sh
+```
+
+El script clona el repo en un directorio temporal si no estás dentro de él,
+compila `target/release` con un solo job y sin LTO para no saturar equipos con
+poca RAM, y delega en `packaging/install.sh`. Para forzar el perfil completo:
+
+```bash
+APKSTART_FULL_RELEASE=1 ./install.sh
 ```
 
 `packaging/install.sh`:
@@ -16,8 +28,9 @@ sudo packaging/install.sh              # /usr/local
 1. instala `apkstart`, `apkstartd` y `apkstart-settings` en `$PREFIX/bin`;
 2. instala `LICENSE`, las unidades de systemd y la activación D-Bus;
 3. instala los `.desktop` del handler APK y de ajustes;
-4. registra **automáticamente** `binfmt_misc` para `./app.apk`;
-5. recuerda ejecutar `apkstart setup` como usuario.
+4. instala la regla udev de USB host (`99-apkstart-usb.rules`);
+5. registra **automáticamente** `binfmt_misc` para `./app.apk`;
+6. recuerda ejecutar `apkstart setup` como usuario.
 
 Después, una vez por usuario:
 

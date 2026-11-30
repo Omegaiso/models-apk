@@ -96,8 +96,9 @@ sudo pacman -U models-apk-*.pkg.tar.zst
 curl -fsSL https://raw.githubusercontent.com/Omegaiso/models-apk/main/install.sh | sh
 ```
 
-> Estos comandos todavía no funcionan: los paquetes y el script `install.sh` llegan con la
-> Fase 2. La instalación desde el código de abajo sí está disponible hoy.
+> Los paquetes `.deb`/`.rpm`/Arch todavía no están publicados. El instalador
+> universal ya funciona: clona el repo, compila si hace falta y ejecuta la
+> instalación del sistema (pide sudo).
 
 ### Desde el código (hoy)
 
@@ -110,8 +111,9 @@ cd models-apk
 # Debian/Ubuntu:   sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev
 # Fedora:          sudo dnf install gcc pkgconf-pkg-config gtk4-devel libadwaita-devel
 
-cargo build --release --locked
-sudo packaging/install.sh        # binarios, .desktop, binfmt_misc y regla USB
+./install.sh                     # compila si falta y llama a packaging/install.sh
+# o, si ya compilaste:
+# cargo build --release --locked && sudo packaging/install.sh
 apkstart setup                   # integración del usuario actual (MIME + daemon)
 apkstart doctor                  # comprueba KVM, SDK, AVD, scrcpy y Wayland
 ```
