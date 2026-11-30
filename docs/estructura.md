@@ -93,6 +93,7 @@ models-apk/
 |---|---|
 | `src/main.rs` | Aplicación Adw, páginas, hilos de datos (`std::sync::mpsc`), acciones que ejecutan `apkstart`. |
 | `src/ui.rs` | Sistema visual: CSS, `page`, `header`, `card`, `metric`, `pill`, `flow`, `brand_mark`. |
+| `src/gamepad.rs` | Probador visual: lector `js` no bloqueante, 16 ejes/16 botones, parser SVG mínimo y siluetas Xbox, Switch Pro, PS3, PS4 y PS5. |
 
 La UI es **responsive**: `AdwBreakpointBin` colapsa la sidebar a overlay por
 debajo de 800 px, `AdwClamp` limita el contenido a 1120 px y `GtkFlowBox`

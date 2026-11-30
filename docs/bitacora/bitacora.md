@@ -417,6 +417,14 @@
 - **Pruebas integradas**: cada tarjeta tiene botón **Probar** y el CLI añade `--test audio|microphone|camera|gamepad|clipboard`. Audio reproduce un tono; micrófono graba 2 s y los reproduce; camera abre `com.android.camera2`; gamepad lee eventos de `/dev/input/js*` en un diálogo; clipboard copia un texto de prueba con Klipper/wl-copy/xclip. Audio, micrófono y portapapeles verificados en el host; cámara verificada con la webcam; gamepad sin hardware.
 - **Pendiente**: prueba audible del micrófono con una app de grabación, prueba con un mando físico y USB (fuera del MVP). La cámara frontal y trasera no pueden compartir la misma webcam.
 
+### 2026-11-30 — Probador de mando con cinco siluetas
+
+- **Siluetas**: el probador incluye Xbox, Switch Pro, PS3, PS4 y PS5, portadas desde el laboratorio `ejemplo.html` y refinadas para Cairo: cuerpo, hombros, gatillos, sticks, D-pad, botones, touchpad, LEDs y detalles.
+- **Interacción**: selector de silueta en la barra superior; los sticks se mueven con los ejes, el D-pad y los botones se iluminan en azul, los gatillos rellenan su recorrido y los botones de stick muestran el anillo activo.
+- **Parser**: `src/gamepad.rs` incluye un parser mínimo de paths SVG (`M`, `L`, `H`, `V`, `C`, `Q`, `Z`) para reutilizar las formas sin dependencias nuevas.
+- **Mapeo**: la silueta es visual; el panel lateral mantiene los números crudos. Xbox usa A/B/X/Y; Switch cambia la posición de A/B/X/Y; PS dibuja triángulo/cuadrado/círculo/cruz.
+- **Verificación**: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo test --workspace`; cinco tests del probador, incluido el render de todas las siluetas. Sin mando conectado en la captura final.
+
 ---
 
 ## 6. Bloqueos y riesgos activos

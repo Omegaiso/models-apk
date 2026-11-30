@@ -58,6 +58,24 @@ flowboxchild { padding: 0; background-color: transparent; }
 .gpu-bar { min-height: 6px; border-radius: 999px; }
 .gpu-bar > trough { min-height: 6px; border-radius: 999px; background-color: alpha(@borders, 0.5); }
 .gpu-bar > trough > progress { min-height: 6px; border-radius: 999px; background-color: @accent_bg_color; }
+
+.pad-axis { min-height: 6px; }
+.pad-axis > trough { min-height: 6px; border-radius: 999px; background-color: alpha(@borders, 0.5); }
+.pad-axis > trough > progress { min-height: 6px; border-radius: 999px; background-color: @accent_bg_color; }
+
+.pad-button {
+  border-radius: 8px;
+  padding: 3px 0;
+  font-family: monospace;
+  font-size: 12px;
+  font-weight: 700;
+  background-color: alpha(@borders, 0.45);
+  color: alpha(@window_fg_color, 0.72);
+}
+.pad-button.on {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
 "#;
 
 pub fn install_css() {

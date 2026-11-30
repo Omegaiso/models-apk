@@ -30,6 +30,7 @@ Sin Electron, sin Node y sin el escritorio Android.
 - Sincroniza cada 15 s las apps instaladas dentro de Android (por ejemplo desde F-Droid).
 - Ofrece una UI de ajustes con estado del runtime, apps, CPU/RAM/GPU, integración y logs.
 - **Periféricos**: audio y portapapeles con scrcpy, cámara del host, micrófono del host y gamepad UHID, configurables y con botón **Probar** en cada tarjeta de Ajustes.
+- **Probador de mando**: cinco siluetas (Xbox, Switch Pro, PS3, PS4 y PS5) con sticks, D-pad, gatillos, touchpad y botones en vivo; la silueta se elige desde la propia ventana.
 
 ## Capturas
 
@@ -42,6 +43,10 @@ Sin Electron, sin Node y sin el escritorio Android.
 | <img src="docs/images/recursos.png" alt="CPU, RAM, GPU y procesos"> | <img src="docs/images/integracion.png" alt="MIME, binfmt, daemon y timer"> |
 
 <img src="docs/images/perifericos.png" alt="Periféricos: cámara, micrófono, gamepad y audio" width="860">
+
+<img src="docs/images/gamepad-skins.png" alt="Probador de mando con siluetas Xbox, Switch Pro, PS3, PS4 y PS5" width="760">
+
+El probador lee `/dev/input/js*` sin bloquear y pinta el estado en vivo. La barra superior permite cambiar entre las cinco siluetas; los números de ejes y botones siguen siendo los crudos del dispositivo.
 
 La página **Acerca de** incluye la lista viva de lo pendiente, lo parcial y las limitaciones
 conocidas del MVP.

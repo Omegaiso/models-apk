@@ -16,4 +16,5 @@ apkstart-core.workspace = true
 dirs.workspace = true
 gtk4.workspace = true
 libadwaita.workspace = true
+libc.workspace = true
 serde_json.workspace = true

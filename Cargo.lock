@@ -227,6 +227,7 @@ dependencies = [
  "dirs",
  "gtk4",
  "libadwaita",
+ "libc",
  "serde_json",
 ]
 

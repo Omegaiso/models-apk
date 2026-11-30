@@ -191,8 +191,15 @@ backend de audio del host (PipeWire/PulseAudio).
 
 **Pruebas integradas:** `apkstart peripherals --test audio|microphone|camera|gamepad|clipboard`.
 Audio y micrófono prueban el host; camera abre `com.android.camera2` en una
-ventana; gamepad lee los eventos de `/dev/input/js*`; clipboard copia un texto de
-prueba. La UI expone las mismas acciones como botones **Probar** en cada tarjeta.
+ventana; gamepad abre el probador visual; clipboard copia un texto de prueba. La
+UI expone las mismas acciones como botones **Probar** en cada tarjeta.
+
+**Probador de mando:** `apkstart-settings/src/gamepad.rs` lee `/dev/input/js*` en
+modo no bloqueante desde el bucle de GTK y dibuja el estado en Cairo. El selector
+de la barra superior cambia entre cinco siluetas (Xbox, Switch Pro, PS3, PS4 y
+PS5) basadas en el laboratorio visual; el dibujo muestra sticks, D-pad, botones,
+bumpers, gatillos, touchpad y LEDs. Los valores de ejes y botones del panel
+lateral son siempre los crudos del dispositivo.
 
 ## 6. Sincronización con el escritorio
 

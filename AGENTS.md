@@ -85,7 +85,7 @@ target/debug/apkstart runtime stop
 - `apkstart-app`: install/registro/sync compartido entre CLI y daemon; aquí vive `register_app_from_apk` y `sync_apps`.
 - `apkstart-daemon`: `Manager` (sesiones scrcpy en memoria, install/sync con lock) + `apkstartd` D-Bus y bucle de sync.
 - `apkstart-cli`: binario `apkstart`; `src/daemon.rs` es el cliente D-Bus con fallback directo.
-- `apkstart-settings`: UI GTK4/libadwaita; llama al binario `apkstart` (runtime/apps/instalar/diagnóstico) y crea su entrada de menú con `apkstart setup`. El diseño vive en `src/ui.rs` (variante B: hero, cards, métricas, pills) y es responsive: sidebar overlay por debajo de 800 px, contenido con `AdwClamp` a 1120 px y tarjetas en `GtkFlowBox` que pasan de 3 a 2 a 1 columna.
+- `apkstart-settings`: UI GTK4/libadwaita; llama al binario `apkstart` (runtime/apps/instalar/diagnóstico) y crea su entrada de menú con `apkstart setup`. El diseño vive en `src/ui.rs` (variante B: hero, cards, métricas, pills) y es responsive: sidebar overlay por debajo de 800 px, contenido con `AdwClamp` a 1120 px y tarjetas en `GtkFlowBox` que pasan de 3 a 2 a 1 columna. `src/gamepad.rs` es el probador visual: lee `/dev/input/js*`, dibuja cinco siluetas (Xbox, Switch Pro, PS3, PS4, PS5) y muestra ejes/botones crudos.
 - Documentación y mensajes de usuario en español; identificadores y código en inglés.
 
 ## Documentos
