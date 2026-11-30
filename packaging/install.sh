@@ -56,6 +56,15 @@ install -Dm644 "$tmp_service" "$PREFIX/lib/systemd/user/apkstartd.service"
 install -Dm644 "$SCRIPT_DIR/dbus/org.apkstart.Manager1.service.in" \
     "$PREFIX/share/dbus-1/services/org.apkstart.Manager1.service"
 
+# USB host: uaccess permite al usuario de la sesión reclamar el dispositivo
+# para `emulator -usb-passthrough` sin ejecutar el emulador como root.
+install -Dm644 "$SCRIPT_DIR/udev/99-apkstart-usb.rules" \
+    /etc/udev/rules.d/99-apkstart-usb.rules
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules >/dev/null 2>&1 || true
+    udevadm trigger --subsystem-match=usb >/dev/null 2>&1 || true
+fi
+
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$PREFIX/share/applications" >/dev/null 2>&1 || true
 fi
@@ -66,5 +75,6 @@ fi
 echo
 echo "models-apk instalado en $PREFIX."
 echo "Binfmt para ./app.apk registrado automáticamente."
+echo "Regla udev de USB host instalada (uaccess)."
 echo "Cada usuario puede ejecutar una vez: apkstart setup"
 echo "  (handler MIME por usuario, timer de sincronización y cachés)."

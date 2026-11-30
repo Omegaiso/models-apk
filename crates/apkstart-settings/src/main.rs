@@ -2,7 +2,7 @@ mod gamepad;
 mod ui;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,7 +42,10 @@ struct IntegrationStatus {
     binfmt: bool,
     daemon: String,
     timer: String,
-    shared_folder: bool,
+    shared_enabled: bool,
+    shared_host: String,
+    shared_guest: String,
+    notifications_enabled: bool,
 }
 
 struct ResourceProcess {
@@ -124,6 +127,9 @@ struct IntegrationPage {
     daemon: CheckWidgets,
     timer: CheckWidgets,
     shared: CheckWidgets,
+    notifications: CheckWidgets,
+    notifications_switch: gtk::Switch,
+    notifications_updating: Rc<Cell<bool>>,
     overall: gtk::Label,
 }
 
@@ -143,6 +149,9 @@ struct PeripheralsPage {
     gamepad_value: gtk::Label,
     gamepad_sub: gtk::Label,
     gamepad_pill: gtk::Label,
+    usb_value: gtk::Label,
+    usb_sub: gtk::Label,
+    usb_pill: gtk::Label,
     camera_back: adw::ComboRow,
     camera_front: adw::ComboRow,
     host_audio: adw::SwitchRow,
@@ -1069,9 +1078,9 @@ fn build_peripherals(tx: &Sender<Msg>, window: &gtk::ApplicationWindow) -> Perip
     ui::set_pill(&clipboard_pill, "activo", "ok");
     clipboard_value.set_text("Sincronización scrcpy");
     clipboard_sub.set_text("Texto y URL entre el host y Android.");
-    ui::set_pill(&usb_pill, "no soportado", "hot");
+    ui::set_pill(&usb_pill, "configurable", "accent");
     usb_value.set_text("USB host");
-    usb_sub.set_text("Fuera del alcance del MVP.");
+    usb_sub.set_text("Pasa dispositivos USB al emulador; se aplica al reiniciar Android.");
 
     add_test_button(
         &audio_card,
@@ -1108,12 +1117,18 @@ fn build_peripherals(tx: &Sender<Msg>, window: &gtk::ApplicationWindow) -> Perip
         tx,
         &["peripherals", "--test", "clipboard"],
     );
-    let usb_test = gtk::Button::with_label("No disponible");
-    usb_test.add_css_class("flat");
-    usb_test.set_halign(gtk::Align::Start);
-    usb_test.set_sensitive(false);
-    usb_test.set_tooltip_text(Some("USB host no está soportado en el MVP."));
-    usb_card.append(&usb_test);
+    let usb_manage = gtk::Button::with_label("Gestionar USB");
+    usb_manage.add_css_class("flat");
+    usb_manage.set_halign(gtk::Align::Start);
+    usb_manage.set_tooltip_text(Some(
+        "Elige dispositivos USB del host; si eliges alguno se reinicia Android.",
+    ));
+    let window_for_usb = window.clone();
+    let tx_for_usb = tx.clone();
+    usb_manage.connect_clicked(move |_| {
+        open_usb_dialog(&window_for_usb, &tx_for_usb);
+    });
+    usb_card.append(&usb_manage);
 
     for card in [
         &audio_card,
@@ -1269,6 +1284,9 @@ fn build_peripherals(tx: &Sender<Msg>, window: &gtk::ApplicationWindow) -> Perip
         gamepad_value,
         gamepad_sub,
         gamepad_pill,
+        usb_value,
+        usb_sub,
+        usb_pill,
         camera_back,
         camera_front,
         host_audio,
@@ -1447,6 +1465,165 @@ fn fill_peripherals(page: &PeripheralsPage, json: &str) {
         if gamepad { "UHID" } else { "off" },
         if gamepad { "accent" } else { "" },
     );
+
+    let usb = value["usb_passthrough"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item["vendor_id"]
+                        .as_str()
+                        .zip(item["product_id"].as_str())?;
+                    let label = item["label"].as_str().unwrap_or("");
+                    Some(format!("{}:{} {}", id.0, id.1, label).trim().to_string())
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    page.usb_value.set_text(&format!(
+        "{} dispositivo{}",
+        usb.len(),
+        if usb.len() == 1 { "" } else { "s" }
+    ));
+    let usb_text = if usb.is_empty() {
+        "Ninguno configurado; pulsa Gestionar USB.".to_string()
+    } else {
+        usb.join(" · ")
+    };
+    page.usb_sub.set_text(&usb_text);
+    ui::set_pill(
+        &page.usb_pill,
+        if usb.is_empty() { "off" } else { "configurado" },
+        if usb.is_empty() { "" } else { "ok" },
+    );
+}
+
+fn open_usb_dialog(parent: &gtk::ApplicationWindow, tx: &Sender<Msg>) {
+    let output = match run_cli(&["usb", "--json"]) {
+        Ok(output) => output,
+        Err(error) => {
+            let alert = gtk::AlertDialog::builder()
+                .message("No se pudo listar los USB")
+                .detail(error)
+                .build();
+            alert.show(Some(parent));
+            return;
+        }
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&output) else {
+        return;
+    };
+    let host = value["host"].as_array().cloned().unwrap_or_default();
+    let configured = value["configured"].as_array().cloned().unwrap_or_default();
+    let configured_ids = configured
+        .iter()
+        .filter_map(|device| {
+            let vendor = device["vendor_id"].as_str()?;
+            let product = device["product_id"].as_str()?;
+            Some(format!("{vendor}:{product}"))
+        })
+        .collect::<HashSet<_>>();
+
+    let dialog: gtk::Window = gtk::Window::builder()
+        .title("USB host")
+        .transient_for(parent)
+        .modal(true)
+        .default_width(560)
+        .default_height(520)
+        .build();
+
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.set_margin_top(16);
+    body.set_margin_bottom(16);
+    body.set_margin_start(16);
+    body.set_margin_end(16);
+
+    let title = gtk::Label::new(Some("Pasa un dispositivo USB a Android"));
+    title.add_css_class("title-3");
+    title.set_xalign(0.0);
+    let note = ui::note(
+        "El emulador usa -usb-passthrough. El dispositivo deja de estar disponible en Linux mientras esté pasado y Android se reinicia al aplicar cambios.",
+    );
+    body.append(&title);
+    body.append(&note);
+
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    let switches = Rc::new(RefCell::new(Vec::<(String, gtk::Switch, bool)>::new()));
+    if host.is_empty() {
+        let row = gtk::ListBoxRow::new();
+        let label = gtk::Label::new(Some("No se detectaron dispositivos USB."));
+        label.set_margin_top(12);
+        label.set_margin_bottom(12);
+        label.set_margin_start(12);
+        label.set_margin_end(12);
+        row.set_child(Some(&label));
+        list.append(&row);
+    }
+    for device in &host {
+        let vendor = device["vendor_id"].as_str().unwrap_or("");
+        let product = device["product_id"].as_str().unwrap_or("");
+        let id = format!("{vendor}:{product}");
+        let label = device["label"].as_str().unwrap_or("USB");
+        let bus = device["bus"].as_str().unwrap_or("?");
+        let port = device["port"].as_str().unwrap_or("?");
+        let row = adw::ActionRow::new();
+        row.set_title(&format!("{label}  ·  {id}"));
+        row.set_subtitle(&format!("bus {bus} · puerto {port}"));
+        let switch = gtk::Switch::new();
+        switch.set_valign(gtk::Align::Center);
+        switch.set_active(configured_ids.contains(&id));
+        row.add_suffix(&switch);
+        row.set_activatable_widget(Some(&switch));
+        list.append(&row);
+        switches
+            .borrow_mut()
+            .push((id.clone(), switch, configured_ids.contains(&id)));
+    }
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_height(260)
+        .vexpand(true)
+        .child(&list)
+        .build();
+    body.append(&scrolled);
+
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    actions.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label("Cancelar");
+    let apply = gtk::Button::with_label("Aplicar y reiniciar Android");
+    apply.add_css_class("suggested-action");
+    actions.append(&cancel);
+    actions.append(&apply);
+    body.append(&actions);
+    dialog.set_child(Some(&body));
+
+    let dialog_for_cancel = dialog.clone();
+    cancel.connect_clicked(move |_| dialog_for_cancel.close());
+
+    let dialog_for_apply = dialog.clone();
+    let tx = tx.clone();
+    let switches_for_apply = Rc::clone(&switches);
+    apply.connect_clicked(move |_| {
+        let mut args = vec!["usb".to_string()];
+        for (id, switch, initial) in switches_for_apply.borrow().iter() {
+            if switch.is_active() && !initial {
+                args.push("--attach".to_string());
+                args.push(id.clone());
+            } else if !switch.is_active() && *initial {
+                args.push("--detach".to_string());
+                args.push(id.clone());
+            }
+        }
+        if args.len() > 1 {
+            args.push("--restart".to_string());
+            spawn_action_owned(tx.clone(), args);
+        }
+        dialog_for_apply.close();
+    });
+
+    dialog.present();
 }
 
 fn add_test_button(card: &gtk::Box, label: &str, tooltip: &str, tx: &Sender<Msg>, args: &[&str]) {
@@ -1484,20 +1661,59 @@ fn build_integration(tx: &Sender<Msg>) -> IntegrationPage {
     let (daemon_card, daemon) = check_card("APKSTARTD");
     let (timer_card, timer) = check_card("TIMER LEGADO");
     let (shared_card, shared) = check_card("CARPETA COMPARTIDA");
+    let (notifications_card, notifications) = check_card("NOTIFICACIONES");
+
+    let shared_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let open_shared = gtk::Button::with_label("Abrir carpeta");
+    open_shared.add_css_class("flat");
+    let sync_shared = gtk::Button::with_label("Sincronizar ahora");
+    sync_shared.add_css_class("flat");
+    shared_actions.append(&open_shared);
+    shared_actions.append(&sync_shared);
+    shared_card.append(&shared_actions);
+
+    let notifications_toggle = gtk::Switch::new();
+    notifications_toggle.set_valign(gtk::Align::Center);
+    let notifications_updating = Rc::new(Cell::new(false));
+    let notifications_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let notifications_label = gtk::Label::new(Some("Reenviar al escritorio"));
+    notifications_label.set_xalign(0.0);
+    notifications_label.set_hexpand(true);
+    notifications_row.append(&notifications_label);
+    notifications_row.append(&notifications_toggle);
+    notifications_card.append(&notifications_row);
+
     ui::flow_add(&grid, &mime_card, 300);
     ui::flow_add(&grid, &binfmt_card, 300);
     ui::flow_add(&grid, &daemon_card, 300);
     ui::flow_add(&grid, &timer_card, 300);
     ui::flow_add(&grid, &shared_card, 300);
+    ui::flow_add(&grid, &notifications_card, 300);
     body.append(&grid);
     body.append(&ui::note(
-        "La carpeta compartida, notificaciones y proxy son Fase 4. Reinstalar ejecuta `apkstart setup`.",
+        "La carpeta compartida se sincroniza por ADB. Las notificaciones se leen de Android y se publican en el escritorio; el proxy de red sigue en Fase 4. Reinstalar ejecuta `apkstart setup`.",
     ));
 
     let tx_setup = tx.clone();
     setup.connect_clicked(move |_| spawn_action(tx_setup.clone(), &["setup"]));
     let tx_sync = tx.clone();
     sync.connect_clicked(move |_| spawn_action(tx_sync.clone(), &["sync"]));
+    let tx_open_shared = tx.clone();
+    open_shared
+        .connect_clicked(move |_| spawn_action(tx_open_shared.clone(), &["shared", "--open"]));
+    let tx_sync_shared = tx.clone();
+    sync_shared
+        .connect_clicked(move |_| spawn_action(tx_sync_shared.clone(), &["shared", "--sync"]));
+
+    let tx_toggle = tx.clone();
+    let updating = Rc::clone(&notifications_updating);
+    notifications_toggle.connect_active_notify(move |switch| {
+        if updating.get() {
+            return;
+        }
+        let value = if switch.is_active() { "on" } else { "off" };
+        spawn_action(tx_toggle.clone(), &["notifications", "--enable", value]);
+    });
 
     IntegrationPage {
         root: ui::page(&body),
@@ -1506,6 +1722,9 @@ fn build_integration(tx: &Sender<Msg>) -> IntegrationPage {
         daemon,
         timer,
         shared,
+        notifications,
+        notifications_switch: notifications_toggle,
+        notifications_updating,
         overall,
     }
 }
@@ -1572,31 +1791,66 @@ fn fill_integration(page: &IntegrationPage, status: &IntegrationStatus) {
         if timer_ok { "" } else { "warn" },
     );
 
-    page.shared.value.set_text(if status.shared_folder {
-        "~/ApkStartShared existe"
-    } else {
-        "~/ApkStartShared pendiente (Fase 4)"
-    });
+    page.shared.value.set_text(&format!(
+        "{}{} → {}",
+        if status.shared_enabled {
+            ""
+        } else {
+            "desactivada · "
+        },
+        status.shared_host,
+        status.shared_guest
+    ));
     ui::set_pill(
         &page.shared.pill,
-        if status.shared_folder { "OK" } else { "fase 4" },
-        if status.shared_folder { "ok" } else { "warn" },
+        if status.shared_enabled {
+            "activa"
+        } else {
+            "off"
+        },
+        if status.shared_enabled { "ok" } else { "warn" },
     );
+
+    page.notifications
+        .value
+        .set_text(if status.notifications_enabled {
+            "Android → escritorio"
+        } else {
+            "desactivadas"
+        });
+    ui::set_pill(
+        &page.notifications.pill,
+        if status.notifications_enabled {
+            "activas"
+        } else {
+            "off"
+        },
+        if status.notifications_enabled {
+            "ok"
+        } else {
+            ""
+        },
+    );
+    page.notifications_updating.set(true);
+    page.notifications_switch
+        .set_active(status.notifications_enabled);
+    page.notifications_updating.set(false);
 
     let ok_count = [
         mime_ok,
         status.binfmt,
         daemon_ok,
         timer_ok,
-        status.shared_folder,
+        status.shared_enabled,
+        status.notifications_enabled,
     ]
     .into_iter()
     .filter(|ok| *ok)
     .count();
     ui::set_pill(
         &page.overall,
-        &format!("{ok_count}/5"),
-        if ok_count == 5 { "ok" } else { "warn" },
+        &format!("{ok_count}/6"),
+        if ok_count == 6 { "ok" } else { "warn" },
     );
 }
 
@@ -2135,9 +2389,7 @@ fn integration_status() -> Result<IntegrationStatus, String> {
         .output()
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
         .unwrap_or_else(|_| "desconocido".to_string());
-    let shared_folder = dirs::home_dir()
-        .map(|home| home.join("ApkStartShared").is_dir())
-        .unwrap_or(false);
+    let config = apkstart_core::Config::load().unwrap_or_default();
     Ok(IntegrationStatus {
         mime: if mime.is_empty() {
             "no registrado".to_string()
@@ -2147,7 +2399,10 @@ fn integration_status() -> Result<IntegrationStatus, String> {
         binfmt,
         daemon,
         timer,
-        shared_folder,
+        shared_enabled: config.shared_enabled,
+        shared_host: config.shared_dir.display().to_string(),
+        shared_guest: config.shared_guest_dir,
+        notifications_enabled: config.notifications_enabled,
     })
 }
 
@@ -2219,13 +2474,13 @@ fn spawn_doctor(tx: Sender<Msg>) {
 }
 
 fn spawn_action(tx: Sender<Msg>, args: &[&str]) {
-    let args = args
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect::<Vec<_>>();
+    spawn_action_owned(tx, args.iter().map(|value| (*value).to_string()).collect());
+}
+
+fn spawn_action_owned(tx: Sender<Msg>, args: Vec<String>) {
     thread::spawn(move || {
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        let result = run_cli(&args);
+        let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let result = run_cli(&refs);
         let _ = tx.send(Msg::ActionResult(result));
     });
 }

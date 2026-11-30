@@ -78,6 +78,34 @@ impl SessionRecord {
     }
 }
 
+/// Última firma sincronizada de un archivo de la carpeta compartida.
+///
+/// La firma es tamaño + mtime en segundos. Se guarda por lado para distinguir
+/// “cambió en el host” de “cambió en Android” y resolver conflictos sin
+/// sobrescribir a ciegas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedFileState {
+    pub path: String,
+    pub host_size: Option<i64>,
+    pub host_mtime: Option<i64>,
+    pub guest_size: Option<i64>,
+    pub guest_mtime: Option<i64>,
+    pub updated_at: i64,
+}
+
+impl SharedFileState {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            host_size: None,
+            host_mtime: None,
+            guest_size: None,
+            guest_mtime: None,
+            updated_at: now_unix(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeState {
     Stopped,

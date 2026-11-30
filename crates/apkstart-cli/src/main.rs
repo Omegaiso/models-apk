@@ -7,8 +7,11 @@ use std::process::{Command as ProcessCommand, Stdio};
 use anyhow::{Context, Result, bail};
 use apkstart_apk::read_apk;
 use apkstart_app::{SyncReport, install_apk, sync_apps};
-use apkstart_core::{Config, Db, DesktopPaths, now_unix};
-use apkstart_engine::{Adb, AndroidEmulator, Check, ScrcpyOptions, ScrcpySession};
+use apkstart_core::{Config, Db, DesktopPaths, UsbPassthrough, now_unix};
+use apkstart_engine::{
+    Adb, AndroidEmulator, Check, ScrcpyOptions, ScrcpySession, SharedFolder, list_host_devices,
+    parse_dumpsys,
+};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
@@ -109,6 +112,54 @@ enum Command {
         #[arg(long)]
         test: Option<String>,
     },
+    /// Gestiona la carpeta compartida host <-> Android.
+    Shared {
+        /// Salida JSON.
+        #[arg(long)]
+        json: bool,
+        /// Fuerza una sincronización ahora.
+        #[arg(long)]
+        sync: bool,
+        /// Abre la carpeta del host con xdg-open.
+        #[arg(long)]
+        open: bool,
+        /// Activa o desactiva la sincronización: on/off.
+        #[arg(long)]
+        enable: Option<String>,
+        /// Cambia la carpeta del host.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Lista o activa el puente de notificaciones Android -> escritorio.
+    Notifications {
+        /// Salida JSON.
+        #[arg(long)]
+        json: bool,
+        /// Lista las notificaciones activas leídas de Android.
+        #[arg(long)]
+        list: bool,
+        /// Activa o desactiva el puente: on/off.
+        #[arg(long)]
+        enable: Option<String>,
+    },
+    /// Lista y configura dispositivos USB pasados al emulador.
+    Usb {
+        /// Salida JSON.
+        #[arg(long)]
+        json: bool,
+        /// Añade un dispositivo por VID:PID (repetible o separado por comas).
+        #[arg(long, value_delimiter = ',')]
+        attach: Vec<String>,
+        /// Quita un dispositivo por VID:PID (repetible o separado por comas).
+        #[arg(long, value_delimiter = ',')]
+        detach: Vec<String>,
+        /// Quita todos los dispositivos configurados.
+        #[arg(long)]
+        clear: bool,
+        /// Reinicia Android para aplicar los cambios.
+        #[arg(long)]
+        restart: bool,
+    },
     /// Muestra la ruta de configuración y el estado de la UI de ajustes.
     Settings,
     /// Exporta logs y diagnóstico a un directorio.
@@ -181,6 +232,23 @@ async fn run(cli: Cli) -> Result<()> {
             )
             .await
         }
+        Command::Shared {
+            json,
+            sync,
+            open,
+            enable,
+            dir,
+        } => shared(&config, json, sync, open, enable, dir).await,
+        Command::Notifications { json, list, enable } => {
+            notifications(&config, json, list, enable).await
+        }
+        Command::Usb {
+            json,
+            attach,
+            detach,
+            clear,
+            restart,
+        } => usb(&config, json, attach, detach, clear, restart).await,
         Command::Settings => settings(&config),
         Command::ExportLog => export_log(&config).await,
     }
@@ -866,6 +934,7 @@ async fn peripherals(
             "audio_server": audio_server,
             "microphone": microphone,
             "gamepads": gamepads,
+            "usb_passthrough": config.usb_passthrough,
             "runtime_running": runtime_running,
             "config_path": Config::config_path().display().to_string(),
         });
@@ -1128,6 +1197,344 @@ fn test_clipboard() -> Result<()> {
         }
     }
     bail!("no hay herramienta de portapapeles (Klipper, wl-copy, xclip o xsel)")
+}
+
+async fn shared(
+    config: &Config,
+    json: bool,
+    sync: bool,
+    open: bool,
+    enable: Option<String>,
+    dir: Option<PathBuf>,
+) -> Result<()> {
+    let mut config = config.clone();
+    let mut changed = false;
+    if let Some(value) = enable {
+        config.shared_enabled = parse_toggle(&value)?;
+        changed = true;
+    }
+    if let Some(dir) = dir {
+        config.shared_dir = dir;
+        changed = true;
+    }
+    if changed {
+        config
+            .save_shared_settings()
+            .context("guardando ajustes de carpeta compartida")?;
+        if config.shared_enabled {
+            fs::create_dir_all(&config.shared_dir)?;
+        }
+    }
+
+    if open {
+        fs::create_dir_all(&config.shared_dir)?;
+        let status = ProcessCommand::new("xdg-open")
+            .arg(&config.shared_dir)
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            println!(
+                "Abre la carpeta manualmente: {}",
+                config.shared_dir.display()
+            );
+        }
+    }
+
+    let mut report = None;
+    if sync {
+        match daemon::sync_shared().await {
+            daemon::Call::Ok(value) => {
+                report = Some(
+                    serde_json::from_str::<serde_json::Value>(&value)
+                        .unwrap_or(serde_json::Value::String(value)),
+                );
+            }
+            daemon::Call::Unavailable => {
+                let adb = Adb::new(&config);
+                if adb.is_online().await {
+                    let result = SharedFolder::new(config.clone())
+                        .sync(&adb)
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                    report = Some(serde_json::to_value(&result)?);
+                } else {
+                    report = Some(serde_json::json!({
+                        "skipped": true,
+                        "message": "runtime apagado"
+                    }));
+                }
+            }
+            daemon::Call::Failed(error) => bail!("{error}"),
+        }
+    }
+
+    let status = SharedFolder::new(config.clone())
+        .status()
+        .map_err(anyhow::Error::msg)?;
+    if json {
+        let report = match report {
+            Some(report) => report,
+            None => serde_json::Value::Null,
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "status": status,
+                "report": report,
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!("Carpeta compartida");
+    println!(
+        "  Estado:         {}",
+        if status.enabled {
+            "activada"
+        } else {
+            "desactivada"
+        }
+    );
+    println!("  Host:           {}", status.host_dir.display());
+    println!("  Android:        {}", status.guest_dir);
+    println!("  Archivos host:  {}", status.host_files);
+    println!("  Archivos guest: {}", status.guest_files);
+    if let Some(last) = status.last_sync {
+        println!("  Última sync:    {last}");
+    } else {
+        println!("  Última sync:    todavía no");
+    }
+    if let Some(report) = report {
+        if report.get("skipped").and_then(|value| value.as_bool()) == Some(true) {
+            println!();
+            println!("Runtime apagado; no hay nada que sincronizar.");
+        } else {
+            let pushed = report.get("pushed").and_then(|v| v.as_u64()).unwrap_or(0);
+            let pulled = report.get("pulled").and_then(|v| v.as_u64()).unwrap_or(0);
+            let conflicts = report
+                .get("conflicts")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let skipped = report.get("skipped").and_then(|v| v.as_u64()).unwrap_or(0);
+            println!();
+            println!(
+                "Sincronización: {pushed} subidos, {pulled} bajados, {conflicts} conflictos, {skipped} omitidos"
+            );
+            if let Some(errors) = report.get("errors").and_then(|v| v.as_array())
+                && !errors.is_empty()
+            {
+                for error in errors.iter().take(10) {
+                    println!("  aviso: {}", error.as_str().unwrap_or("error"));
+                }
+            }
+        }
+    }
+    if changed {
+        println!();
+        println!("Ajustes guardados.");
+    }
+    Ok(())
+}
+
+async fn notifications(
+    config: &Config,
+    json: bool,
+    list: bool,
+    enable: Option<String>,
+) -> Result<()> {
+    let mut config = config.clone();
+    if let Some(value) = enable {
+        config.notifications_enabled = parse_toggle(&value)?;
+        config
+            .save_notification_settings()
+            .context("guardando ajustes de notificaciones")?;
+    }
+
+    if list {
+        let adb = Adb::new(&config);
+        if !adb.is_online().await {
+            bail!("el runtime Android está apagado");
+        }
+        let output = adb
+            .shell_command("dumpsys notification --noredact")
+            .await
+            .context("leyendo notificaciones de Android")?;
+        let notifications = parse_dumpsys(&output);
+        if json {
+            println!("{}", serde_json::to_string(&notifications)?);
+            return Ok(());
+        }
+        println!("Notificaciones activas en Android: {}", notifications.len());
+        for notification in notifications {
+            println!(
+                "  {:<32} {} · {}",
+                notification.package, notification.title, notification.text
+            );
+        }
+        return Ok(());
+    }
+
+    let running = AndroidEmulator::new(config.clone()).is_online().await;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "enabled": config.notifications_enabled,
+                "runtime_running": running,
+            }))?
+        );
+        return Ok(());
+    }
+    println!("Notificaciones");
+    println!(
+        "  Puente:  {}",
+        if config.notifications_enabled {
+            "activado"
+        } else {
+            "desactivado"
+        }
+    );
+    println!(
+        "  Runtime: {}",
+        if running { "en ejecución" } else { "detenido" }
+    );
+    println!(
+        "  Se reenvían solo apps registradas; usa `apkstart notifications --list` para ver todo."
+    );
+    if !config.notifications_enabled {
+        println!("  Actívalo con: apkstart notifications --enable on");
+    }
+    Ok(())
+}
+
+async fn usb(
+    config: &Config,
+    json: bool,
+    attach: Vec<String>,
+    detach: Vec<String>,
+    clear: bool,
+    restart: bool,
+) -> Result<()> {
+    let host = list_host_devices().map_err(anyhow::Error::msg)?;
+    let mut config = config.clone();
+    let mut changed = false;
+
+    for id in &attach {
+        let (vendor, product) = id
+            .split_once(':')
+            .with_context(|| format!("formato USB inválido: {id} (usa VID:PID)"))?;
+        let matches = host
+            .iter()
+            .filter(|device| {
+                device.vendor_id.eq_ignore_ascii_case(vendor.trim())
+                    && device.product_id.eq_ignore_ascii_case(product.trim())
+            })
+            .collect::<Vec<_>>();
+        if matches.is_empty() {
+            bail!("no se encontró el USB {id} en el host");
+        }
+        for device in matches {
+            let duplicate = config.usb_passthrough.iter().any(|configured| {
+                configured.vendor_id.eq_ignore_ascii_case(&device.vendor_id)
+                    && configured
+                        .product_id
+                        .eq_ignore_ascii_case(&device.product_id)
+                    && configured.bus.as_deref() == Some(device.bus.as_str())
+                    && configured.port.as_deref() == Some(device.port.as_str())
+            });
+            if !duplicate {
+                config.usb_passthrough.push(UsbPassthrough {
+                    vendor_id: device.vendor_id.clone(),
+                    product_id: device.product_id.clone(),
+                    bus: Some(device.bus.clone()),
+                    port: Some(device.port.clone()),
+                    label: Some(device.label.clone()),
+                });
+                changed = true;
+            }
+        }
+    }
+
+    for id in &detach {
+        let before = config.usb_passthrough.len();
+        config
+            .usb_passthrough
+            .retain(|device| !device.id().eq_ignore_ascii_case(id));
+        changed |= config.usb_passthrough.len() != before;
+    }
+
+    if clear && !config.usb_passthrough.is_empty() {
+        config.usb_passthrough.clear();
+        changed = true;
+    }
+
+    if changed {
+        config
+            .save_usb_settings()
+            .context("guardando dispositivos USB")?;
+    }
+
+    if restart && changed {
+        runtime(&config, RuntimeCommand::Restart).await?;
+    }
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "host": host,
+                "configured": config.usb_passthrough,
+                "config_path": Config::config_path().display().to_string(),
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!("USB host");
+    if host.is_empty() {
+        println!("  No se detectaron dispositivos USB.");
+    } else {
+        for device in &host {
+            let configured = config.usb_passthrough.iter().any(|configured| {
+                configured.vendor_id.eq_ignore_ascii_case(&device.vendor_id)
+                    && configured
+                        .product_id
+                        .eq_ignore_ascii_case(&device.product_id)
+                    && configured.bus.as_deref() == Some(device.bus.as_str())
+                    && configured.port.as_deref() == Some(device.port.as_str())
+            });
+            println!(
+                "  {}  {}  bus {} puerto {}  {}{}",
+                device.id(),
+                device.label,
+                device.bus,
+                device.port,
+                if configured { "[configurado]" } else { "" },
+                if let Some(serial) = &device.serial {
+                    format!("  ({serial})")
+                } else {
+                    String::new()
+                }
+            );
+        }
+    }
+    println!();
+    if config.usb_passthrough.is_empty() {
+        println!("  Configurados: ninguno");
+    } else {
+        println!("  Configurados:");
+        for device in &config.usb_passthrough {
+            println!(
+                "    {}  {}",
+                device.id(),
+                device.label.as_deref().unwrap_or("")
+            );
+        }
+    }
+    if changed {
+        println!();
+        println!("Ajustes guardados. Se aplican al reiniciar Android (--restart).");
+    }
+    Ok(())
 }
 
 fn parse_toggle(value: &str) -> Result<bool> {

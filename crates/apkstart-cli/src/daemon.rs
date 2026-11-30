@@ -14,6 +14,8 @@ trait Manager1 {
     fn sync(&self, refresh: bool) -> zbus::Result<(u32, u32)>;
     fn launch(&self, package: &str) -> zbus::Result<u32>;
     fn stop_app(&self, package: &str) -> zbus::Result<bool>;
+    fn get_shared_status(&self) -> zbus::Result<String>;
+    fn sync_shared(&self) -> zbus::Result<String>;
 }
 
 /// Resultado de intentar hablar con `apkstartd`.
@@ -127,6 +129,21 @@ pub async fn stop_app(package: &str) -> Call<bool> {
     };
     match proxy.stop_app(package).await {
         Ok(stopped) => Call::Ok(stopped),
+        Err(error) => classify(error),
+    }
+}
+
+pub async fn sync_shared() -> Call<String> {
+    let connection = match Connection::session().await {
+        Ok(connection) => connection,
+        Err(error) => return classify(error),
+    };
+    let proxy = match Manager1Proxy::new(&connection).await {
+        Ok(proxy) => proxy,
+        Err(error) => return classify(error),
+    };
+    match proxy.sync_shared().await {
+        Ok(report) => Call::Ok(report),
         Err(error) => classify(error),
     }
 }

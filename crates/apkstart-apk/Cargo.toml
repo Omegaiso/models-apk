@@ -9,6 +9,8 @@ description = "Lectura robusta de APK, manifiesto y metadatos"
 
 [dependencies]
 apk-info.workspace = true
+apk-info-xml.workspace = true
 png.workspace = true
+resvg.workspace = true
 serde.workspace = true
 thiserror.workspace = true

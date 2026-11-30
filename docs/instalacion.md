@@ -172,7 +172,64 @@ camera_back = "emulated"
 camera_front = "none"
 host_audio_input = true
 gamepad_uhid = true
+
+shared_enabled = true
+shared_dir = "~/ApkStartShared"
+shared_guest_dir = "/sdcard/ApkStartShared"
+shared_max_mb = 256
+notifications_enabled = true
+
+# [[usb_passthrough]]
+# vendor_id = "2dc8"
+# product_id = "310a"
+# bus = "6"
+# port = "1.4.1.4"
 ```
+
+## 5.1. Carpeta compartida, notificaciones y USB
+
+**Carpeta compartida.** El daemon sincroniza `~/ApkStartShared` con
+`/sdcard/ApkStartShared` cada 5 s usando ADB:
+
+```bash
+apkstart shared --open          # abre la carpeta del host
+apkstart shared --sync          # fuerza una pasada
+apkstart shared --json          # estado + reporte
+apkstart shared --dir ~/Compartido --enable on
+```
+
+Los conflictos se conservan como `archivo.conflict-AAAAMMDD-HHMMSS-guest.ext` (UTC).
+El host manda en los borrados. `shared_max_mb` (256 por defecto) omite archivos
+grandes. La configuración se guarda en `config.toml` (`shared_enabled`,
+`shared_dir`, `shared_guest_dir`, `shared_max_mb`).
+
+**Notificaciones.** Las apps registradas se publican en el escritorio con acciones
+Abrir/Descartar:
+
+```bash
+apkstart notifications --enable on|off
+apkstart notifications --list          # todas las activas, para depurar
+apkstart notifications --json
+```
+
+El daemon sondea Android cada 3 s. No hay bridge APK; se usa `dumpsys
+notification --noredact`. Las notificaciones de paquetes no registrados se
+ignoran para no llenar el escritorio con avisos del sistema.
+
+**USB host.** Lista y pasa un dispositivo concreto:
+
+```bash
+apkstart usb --json
+apkstart usb --attach 2dc8:310a --restart
+apkstart usb --detach 2dc8:310a --restart
+apkstart usb --clear
+```
+
+`packaging/install.sh` instala `99-apkstart-usb.rules` (uaccess). Si instalaste
+con anterioridad, ejecuta `sudo packaging/install.sh` o copia la regla y
+`sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb`.
+El host pierde el dispositivo mientras está pasado a Android y hace falta
+reiniciar el runtime para aplicar cambios.
 
 ## 6. `./app.apk` y doble clic
 
@@ -203,6 +260,8 @@ xdg-mime default '' application/vnd.android.package-archive 2>/dev/null || true
 sudo packaging/binfmt/uninstall.sh
 sudo rm -f /usr/local/bin/apkstart /usr/local/bin/apkstartd \
            /usr/local/bin/apkstart-settings
+sudo rm -f /etc/udev/rules.d/99-apkstart-usb.rules
+sudo udevadm control --reload-rules 2>/dev/null || true
 
 # Datos del usuario (opcional; borra apps, iconos y configuración)
 rm -rf ~/.local/share/apkstart ~/.local/state/apkstart \
@@ -227,10 +286,13 @@ Los paquetes de distro deben ejecutar el hook de binfmt en `postinst` y
 | Ventana negra al abrir una app | Bug abierto (display virtual / carrera de sesión) | Cerrar la ventana y reabrir; ver [bugs.md](bugs.md#ventana-negra-al-abrir-una-app). |
 | `./app.apk: permiso denegado` | binfmt sin registrar o sin `chmod +x` | `sudo packaging/install.sh`; `chmod +x`. |
 | Sin audio | PipeWire/PulseAudio o sesión muda | Probar `apkstart doctor`; revisar el log de scrcpy; comprobar el mezclador. |
-| La ventana se abre en otro monitor | KWin decide la posición en Wayland | Moverla manualmente; foco multi-monitor pendiente. |
+| La ventana se abre en otro monitor | Composición/ventana aún sin mapear | En KDE, Hyprland, Sway y X11 el helper la recentra; en GNOME Wayland no hay API externa y hay que moverla a mano. |
 | La cámara sale negra | Webcam no seleccionada o en uso | `apkstart peripherals --camera-back webcam0` y `runtime restart`. |
 | El micrófono no captura | Backend de audio del emulador | Revisar `QEMU_AUDIO_IN_DRV=alsa`; probar otra fuente en PipeWire. |
 | El gamepad no aparece | UHID o mando no visible | Android 12+; conectar antes de abrir la app; usa **Probar mando**. |
+| USB host falla con permiso denegado | Falta la regla udev uaccess | `sudo packaging/install.sh` o instalar `99-apkstart-usb.rules`; reconectar el dispositivo. |
+| La notificación no aparece en el escritorio | App no registrada, puente apagado o sin daemon | `apkstart notifications --list`; `apkstart notifications --enable on`; `systemctl --user status apkstartd`. |
+| Conflicto de carpeta compartida | Cambiaron host y Android a la vez | Buscar `*.conflict-*-guest.*`; el original conserva la versión del host. |
 | UI de ajustes no abre | Falta GTK/libadwaita o el binario | `cargo build -p apkstart-settings`; ejecutar desde terminal para ver el error. |
 
 Para un informe de bug, adjunta:

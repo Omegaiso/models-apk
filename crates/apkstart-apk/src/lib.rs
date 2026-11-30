@@ -1,7 +1,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use apk_info::Apk;
+use apk_info::{ARSC, AXML, Apk};
+use apk_info_xml::Element;
+use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::usvg::{Options, Tree};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -57,7 +60,7 @@ pub fn read_resource(path: &Path, resource: &str) -> Result<Vec<u8>, Error> {
 }
 
 /// Extrae el icono de lanzador: elige la variante de mayor densidad y compone
-/// adaptive icons (PNG) cuando foreground y background son bitmaps.
+/// adaptive icons (bitmap o vector) cuando foreground y background existen.
 pub fn read_icon(path: &Path, info: &ApkInfo) -> Result<Option<Vec<u8>>, Error> {
     let Some(resource) = info.icon_resource.as_deref() else {
         return Ok(None);
@@ -81,49 +84,55 @@ pub fn read_icon(path: &Path, info: &ApkInfo) -> Result<Option<Vec<u8>>, Error> 
         return Ok(None);
     }
 
-    // Adaptive icon: resuelve foreground/background y compone si son bitmaps.
-    let (arsc_bytes, _) = apk
-        .read("resources.arsc")
-        .map_err(|error| Error::InvalidApk(format!("no se pudo leer resources.arsc: {error}")))?;
-    let mut arsc_slice = arsc_bytes.as_slice();
-    let arsc = apk_info::ARSC::new(&mut arsc_slice)
-        .map_err(|error| Error::InvalidApk(format!("resources.arsc inválido: {error:?}")))?;
-    let mut xml_slice = bytes.as_slice();
-    let axml = apk_info::AXML::new(&mut xml_slice, Some(&arsc))
-        .map_err(|error| Error::InvalidApk(format!("adaptive icon inválido: {error:?}")))?;
-
+    // Adaptive icon: resuelve foreground/background (color, bitmap o vector).
+    let arsc = load_arsc(&apk)?;
+    let axml = parse_axml(&bytes, &arsc)?;
     let foreground = resolve_drawable(&apk, &axml, &arsc, &names, "foreground")?;
     let background = resolve_drawable(&apk, &axml, &arsc, &names, "background")?;
-    let background_color = background_color(&axml, &arsc);
-    let has_background = axml
-        .get_attribute_value("background", "drawable", Some(&arsc))
-        .is_some();
 
-    // Sin foreground bitmap (vector o ausente) no inventamos render vectorial.
     let Some(foreground) = foreground else {
         return Ok(None);
     };
-    if !is_png(&foreground) {
-        // Solo componemos PNG (crate `png`); devuelve el bitmap tal cual.
-        return Ok(Some(foreground));
-    }
 
-    match background {
-        Some(background) if is_png(&background) => {
-            Ok(compose_adaptive(&foreground, Some(&background), None))
-        }
-        _ if background_color.is_some() => {
-            Ok(compose_adaptive(&foreground, None, background_color))
-        }
-        _ if has_background => {
-            // Fondo presente pero no resuelto a bitmap/color: blanco.
-            Ok(compose_adaptive(
-                &foreground,
-                None,
-                Some([255, 255, 255, 255]),
+    let background_bitmap = match &background {
+        Some(Drawable::Bitmap(bytes)) if is_png(bytes) => Some(bytes.clone()),
+        _ => None,
+    };
+    let background_color = match &background {
+        Some(Drawable::Color(color)) => Some(*color),
+        _ => None,
+    };
+    let has_background = background.is_some();
+
+    match foreground {
+        Drawable::Bitmap(png) => {
+            if !is_png(&png) {
+                // WebP/JPEG: no componemos; devuelve el bitmap tal cual.
+                return Ok(Some(png));
+            }
+            let Some(rgba) = decode_png_rgba(&png) else {
+                return Ok(Some(png));
+            };
+            if !has_background {
+                return Ok(Some(png));
+            }
+            Ok(compose_adaptive_rgba(
+                &rgba,
+                background_bitmap.as_deref(),
+                background_color,
             ))
         }
-        _ => Ok(Some(foreground)),
+        Drawable::Vector(rgba) => {
+            if !has_background {
+                return Ok(encode_png_rgba(rgba.width, rgba.height, &rgba.pixels));
+            }
+            Ok(compose_adaptive_rgba(
+                &rgba,
+                background_bitmap.as_deref(),
+                background_color,
+            ))
+        }
+        Drawable::Color(_) => Ok(None),
     }
 }
 
@@ -190,36 +199,60 @@ fn best_density_variant<'a>(names: &'a [String], stem: &str) -> Option<&'a str> 
     best.map(|(name, _)| name)
 }
 
+/// Foreground/background resuelto de un adaptive icon.
+enum Drawable {
+    Color([u8; 4]),
+    Bitmap(Vec<u8>),
+    /// VectorDrawable renderizado a 512×512 RGBA con fondo transparente.
+    Vector(RgbaImage),
+}
+
+fn load_arsc(apk: &Apk) -> Result<ARSC, Error> {
+    let (arsc_bytes, _) = apk
+        .read("resources.arsc")
+        .map_err(|error| Error::InvalidApk(format!("no se pudo leer resources.arsc: {error}")))?;
+    let mut arsc_slice = arsc_bytes.as_slice();
+    ARSC::new(&mut arsc_slice)
+        .map_err(|error| Error::InvalidApk(format!("resources.arsc inválido: {error:?}")))
+}
+
+fn parse_axml(bytes: &[u8], arsc: &ARSC) -> Result<AXML, Error> {
+    let mut xml_slice = bytes;
+    AXML::new(&mut xml_slice, Some(arsc))
+        .map_err(|error| Error::InvalidApk(format!("XML inválido: {error:?}")))
+}
+
 fn resolve_drawable(
     apk: &Apk,
-    axml: &apk_info::AXML,
-    arsc: &apk_info::ARSC,
+    axml: &AXML,
+    arsc: &ARSC,
     names: &[String],
     tag: &str,
-) -> Result<Option<Vec<u8>>, Error> {
+) -> Result<Option<Drawable>, Error> {
     let Some(resolved) = axml.get_attribute_value(tag, "drawable", Some(arsc)) else {
         return Ok(None);
     };
-    if resolved.starts_with('#') || resolved.starts_with('@') {
-        // Color literal o referencia sin resolver: no es un bitmap.
+    if let Some(color) = resolve_color(&resolved, arsc) {
+        return Ok(Some(Drawable::Color(color)));
+    }
+    if resolved.starts_with('@') {
+        // Referencia sin resolver (p. ej. recurso de framework): no es dibujable.
         return Ok(None);
     }
     let stem = file_stem(&resolved).to_string();
     let path = best_density_variant(names, &stem)
         .map(str::to_string)
         .unwrap_or(resolved);
-    match apk.read(&path) {
-        Ok((candidate, _)) if is_image(&candidate) => Ok(Some(candidate)),
-        Ok(_) => Ok(None),
-        Err(error) => Err(Error::InvalidApk(format!(
-            "no se pudo leer {path}: {error}"
-        ))),
+    let (bytes, _) = apk
+        .read(&path)
+        .map_err(|error| Error::InvalidApk(format!("no se pudo leer {path}: {error}")))?;
+    if is_image(&bytes) {
+        return Ok(Some(Drawable::Bitmap(bytes)));
     }
-}
-
-fn background_color(axml: &apk_info::AXML, arsc: &apk_info::ARSC) -> Option<[u8; 4]> {
-    let value = axml.get_attribute_value("background", "drawable", Some(arsc))?;
-    parse_color(&value)
+    if let Some(rgba) = render_vector_drawable(apk, arsc, &bytes) {
+        return Ok(Some(Drawable::Vector(rgba)));
+    }
+    Ok(None)
 }
 
 /// Parsea `#RGB`, `#ARGB`, `#RRGGBB` o `#AARRGGBB` a RGBA.
@@ -320,13 +353,25 @@ fn encode_png_rgba(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Compone un adaptive icon 512×512: fondo (bitmap o color) y foreground encima.
+/// El foreground se pasa como PNG RGBA (se decodifica internamente). Solo lo
+/// usan los tests; la instalación usa `compose_adaptive_rgba`.
+#[cfg(test)]
 fn compose_adaptive(
     foreground: &[u8],
     background: Option<&[u8]>,
     background_color: Option<[u8; 4]>,
 ) -> Option<Vec<u8>> {
-    const SIZE: u32 = 512;
     let foreground = decode_png_rgba(foreground)?;
+    compose_adaptive_rgba(&foreground, background, background_color)
+}
+
+/// Compone un adaptive icon 512×512 a partir de un foreground ya decodificado.
+fn compose_adaptive_rgba(
+    foreground: &RgbaImage,
+    background: Option<&[u8]>,
+    background_color: Option<[u8; 4]>,
+) -> Option<Vec<u8>> {
+    const SIZE: u32 = 512;
     let background = match background {
         Some(bytes) => Some(decode_png_rgba(bytes)?),
         None => None,
@@ -337,7 +382,7 @@ fn compose_adaptive(
         (None, Some(color)) => fill(&mut canvas, color),
         (None, None) => fill(&mut canvas, [255, 255, 255, 255]),
     }
-    overlay_scaled(&mut canvas, SIZE, &foreground);
+    overlay_scaled(&mut canvas, SIZE, foreground);
     encode_png_rgba(SIZE, SIZE, &canvas)
 }
 
@@ -391,6 +436,581 @@ fn blend_over(dst: &mut [u8], src: &[u8]) {
         dst[channel] = out as u8;
     }
     dst[3] = out_a as u8;
+}
+
+// ---------------------------------------------------------------------------
+// Renderizado de VectorDrawable (XML) a PNG 512×512 vía SVG + resvg.
+// ---------------------------------------------------------------------------
+
+/// Tamaño fijo al que se rasteriza el foreground vectorial y se componen los
+/// adaptive icons.
+const RENDER_SIZE: u32 = 512;
+
+/// Contexto compartido al construir el SVG de un vector.
+struct SvgBuilder<'a> {
+    arsc: &'a ARSC,
+    apk: &'a Apk,
+    viewport: (f32, f32),
+    defs: Vec<String>,
+    gradient_count: usize,
+    clip_count: usize,
+}
+
+impl SvgBuilder<'_> {
+    fn next_gradient_id(&mut self) -> String {
+        let id = format!("grad{}", self.gradient_count);
+        self.gradient_count += 1;
+        id
+    }
+
+    fn next_clip_id(&mut self) -> String {
+        let id = format!("clip{}", self.clip_count);
+        self.clip_count += 1;
+        id
+    }
+}
+
+/// Convierte un VectorDrawable (XML binario ya parseado) a 512×512 RGBA.
+fn render_vector_drawable(apk: &Apk, arsc: &ARSC, bytes: &[u8]) -> Option<RgbaImage> {
+    let mut slice = bytes;
+    let axml = AXML::new(&mut slice, Some(arsc)).ok()?;
+    let root = &axml.root;
+    if local_name(root) != "vector" {
+        return None;
+    }
+    let svg = vector_to_svg(root, apk, arsc)?;
+    rasterize_svg(&svg)
+}
+
+fn vector_to_svg(root: &Element, apk: &Apk, arsc: &ARSC) -> Option<String> {
+    let viewport_width = attr_float(root, "viewportWidth").unwrap_or(24.0);
+    let viewport_height = attr_float(root, "viewportHeight").unwrap_or(24.0);
+    let viewport_width = if viewport_width > 0.0 {
+        viewport_width
+    } else {
+        24.0
+    };
+    let viewport_height = if viewport_height > 0.0 {
+        viewport_height
+    } else {
+        24.0
+    };
+    let alpha = attr_float(root, "alpha").unwrap_or(1.0);
+
+    let mut builder = SvgBuilder {
+        arsc,
+        apk,
+        viewport: (viewport_width, viewport_height),
+        defs: Vec::new(),
+        gradient_count: 0,
+        clip_count: 0,
+    };
+
+    let mut body = String::new();
+    for child in root.childrens() {
+        if let Some(part) = element_to_svg(child, &mut builder) {
+            body.push_str(&part);
+        }
+    }
+
+    let mut svg = String::new();
+    svg.push_str(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{RENDER_SIZE}\" height=\"{RENDER_SIZE}\" viewBox=\"0 0 {viewport_width} {viewport_height}\">"
+    ));
+    if !builder.defs.is_empty() {
+        svg.push_str("<defs>");
+        for def in &builder.defs {
+            svg.push_str(def);
+        }
+        svg.push_str("</defs>");
+    }
+    if alpha < 1.0 {
+        svg.push_str(&format!("<g opacity=\"{alpha}\">"));
+    }
+    svg.push_str(&body);
+    if alpha < 1.0 {
+        svg.push_str("</g>");
+    }
+    svg.push_str("</svg>");
+    Some(svg)
+}
+
+fn element_to_svg(element: &Element, builder: &mut SvgBuilder) -> Option<String> {
+    match local_name(element) {
+        "path" => path_to_svg(element, builder),
+        "group" => group_to_svg(element, builder),
+        _ => None,
+    }
+}
+
+fn path_to_svg(element: &Element, builder: &mut SvgBuilder) -> Option<String> {
+    let path_data = attr_value(element, "pathData")?;
+    let mut attrs = format!(" d=\"{}\"", escape_xml(&path_data));
+
+    match resolve_fill(element, builder) {
+        Fill::Color(color) => {
+            attrs.push_str(&svg_paint_attrs(
+                "fill",
+                color,
+                attr_float(element, "fillAlpha"),
+            ));
+        }
+        Fill::Gradient(id) => {
+            attrs.push_str(&format!(" fill=\"url(#{id})\""));
+            if let Some(fill_alpha) = attr_float(element, "fillAlpha") {
+                attrs.push_str(&format!(" fill-opacity=\"{fill_alpha}\""));
+            }
+        }
+        Fill::None => attrs.push_str(" fill=\"none\""),
+    }
+
+    if let Some(stroke_color) = attr_color(element, "strokeColor", builder) {
+        attrs.push_str(&svg_paint_attrs(
+            "stroke",
+            stroke_color,
+            attr_float(element, "strokeAlpha"),
+        ));
+        if let Some(width) = attr_float(element, "strokeWidth") {
+            attrs.push_str(&format!(" stroke-width=\"{width}\""));
+        }
+        if let Some(cap) = attr_value(element, "strokeLineCap") {
+            let cap = match cap.as_str() {
+                "round" => "round",
+                "square" => "square",
+                _ => "butt",
+            };
+            attrs.push_str(&format!(" stroke-linecap=\"{cap}\""));
+        }
+        if let Some(join) = attr_value(element, "strokeLineJoin") {
+            let join = match join.as_str() {
+                "round" => "round",
+                "bevel" => "bevel",
+                _ => "miter",
+            };
+            attrs.push_str(&format!(" stroke-linejoin=\"{join}\""));
+        }
+        if let Some(miter) = attr_float(element, "strokeMiterLimit") {
+            attrs.push_str(&format!(" stroke-miterlimit=\"{miter}\""));
+        }
+    }
+
+    if let Some(fill_type) = attr_value(element, "fillType") {
+        let rule = if fill_type == "evenOdd" {
+            "evenodd"
+        } else {
+            "nonzero"
+        };
+        attrs.push_str(&format!(" fill-rule=\"{rule}\""));
+    }
+
+    Some(format!("<path{attrs}/>"))
+}
+
+fn group_to_svg(element: &Element, builder: &mut SvgBuilder) -> Option<String> {
+    let transform = group_transform(element);
+
+    let mut clip_id = None;
+    for child in element.childrens() {
+        if local_name(child) == "clip-path"
+            && let Some(path_data) = attr_value(child, "pathData")
+        {
+            let id = builder.next_clip_id();
+            builder.defs.push(format!(
+                "<clipPath id=\"{id}\"><path d=\"{}\"/></clipPath>",
+                escape_xml(&path_data)
+            ));
+            clip_id = Some(id);
+        }
+    }
+
+    let mut attrs = String::new();
+    if let Some(transform) = transform {
+        attrs.push_str(&format!(" transform=\"{transform}\""));
+    }
+    if let Some(clip_id) = clip_id {
+        attrs.push_str(&format!(" clip-path=\"url(#{clip_id})\""));
+    }
+
+    let mut body = String::new();
+    for child in element.childrens() {
+        if local_name(child) == "clip-path" {
+            continue;
+        }
+        if let Some(part) = element_to_svg(child, builder) {
+            body.push_str(&part);
+        }
+    }
+
+    Some(format!("<g{attrs}>{body}</g>"))
+}
+
+fn group_transform(element: &Element) -> Option<String> {
+    let rotation = attr_float(element, "rotation").unwrap_or(0.0);
+    let pivot_x = attr_float(element, "pivotX").unwrap_or(0.0);
+    let pivot_y = attr_float(element, "pivotY").unwrap_or(0.0);
+    let scale_x = attr_float(element, "scaleX").unwrap_or(1.0);
+    let scale_y = attr_float(element, "scaleY").unwrap_or(1.0);
+    let translate_x = attr_float(element, "translateX").unwrap_or(0.0);
+    let translate_y = attr_float(element, "translateY").unwrap_or(0.0);
+
+    if rotation == 0.0 && scale_x == 1.0 && scale_y == 1.0 {
+        if translate_x == 0.0 && translate_y == 0.0 {
+            return None;
+        }
+        return Some(format!("translate({translate_x} {translate_y})"));
+    }
+    Some(format!(
+        "translate({} {}) rotate({rotation}) scale({scale_x} {scale_y}) translate({} {})",
+        translate_x + pivot_x,
+        translate_y + pivot_y,
+        -pivot_x,
+        -pivot_y
+    ))
+}
+
+enum Fill {
+    None,
+    Color([u8; 4]),
+    Gradient(String),
+}
+
+fn resolve_fill(element: &Element, builder: &mut SvgBuilder) -> Fill {
+    if let Some(fill) = fill_from_aapt_attr(element, builder) {
+        return fill;
+    }
+    let Some(value) = attr_value(element, "fillColor") else {
+        return Fill::None;
+    };
+    if let Some(color) = resolve_color(&value, builder.arsc) {
+        return Fill::Color(color);
+    }
+    if let Some(path) = resolve_drawable_path(&value, builder.arsc)
+        && let Some(id) = load_gradient_svg(&path, builder)
+    {
+        return Fill::Gradient(id);
+    }
+    Fill::None
+}
+
+/// `<aapt:attr name="android:fillColor">` con un `<gradient>` hijo dentro de un
+/// `<path>` (se conserva inline en algunos APK).
+fn fill_from_aapt_attr(element: &Element, builder: &mut SvgBuilder) -> Option<Fill> {
+    for child in element.childrens() {
+        if local_name(child) != "attr" {
+            continue;
+        }
+        let Some(name) = attr_value(child, "name") else {
+            continue;
+        };
+        if name != "fillColor" && name != "android:fillColor" {
+            continue;
+        }
+        for gradient in child.childrens() {
+            if local_name(gradient) == "gradient"
+                && let Some(id) = gradient_to_svg(gradient, builder)
+            {
+                return Some(Fill::Gradient(id));
+            }
+        }
+    }
+    None
+}
+
+enum GradientKind {
+    Linear { x1: f32, y1: f32, x2: f32, y2: f32 },
+    Radial { cx: f32, cy: f32, r: f32 },
+}
+
+struct Gradient {
+    kind: GradientKind,
+    stops: Vec<(f32, [u8; 4])>,
+    tile_mode: String,
+}
+
+fn load_gradient_svg(path: &str, builder: &mut SvgBuilder) -> Option<String> {
+    let (bytes, _) = builder.apk.read(path).ok()?;
+    let axml = AXML::new(&mut bytes.as_slice(), Some(builder.arsc)).ok()?;
+    let root = &axml.root;
+    if local_name(root) != "gradient" {
+        return None;
+    }
+    gradient_to_svg(root, builder)
+}
+
+fn gradient_to_svg(element: &Element, builder: &mut SvgBuilder) -> Option<String> {
+    let gradient = gradient_from_element(element, builder)?;
+    let id = builder.next_gradient_id();
+    builder.defs.push(gradient_svg(&id, &gradient));
+    Some(id)
+}
+
+fn gradient_from_element(element: &Element, builder: &SvgBuilder) -> Option<Gradient> {
+    let gradient_type = attr_value(element, "type").unwrap_or_else(|| "linear".to_string());
+    if gradient_type == "sweep" {
+        // Gradiente sweep no soportado: degradamos a "sin relleno".
+        return None;
+    }
+
+    let mut stops = Vec::new();
+    let mut has_items = false;
+    for child in element.childrens() {
+        if local_name(child) != "item" {
+            continue;
+        }
+        let offset = attr_float(child, "offset").unwrap_or(0.0).clamp(0.0, 1.0);
+        let color = attr_color(child, "color", builder)?;
+        stops.push((offset, color));
+        has_items = true;
+    }
+    if !has_items {
+        if let Some(color) = attr_color(element, "startColor", builder) {
+            stops.push((0.0, color));
+        }
+        if let Some(color) = attr_color(element, "centerColor", builder) {
+            stops.push((0.5, color));
+        }
+        if let Some(color) = attr_color(element, "endColor", builder) {
+            stops.push((1.0, color));
+        }
+    }
+    if stops.len() < 2 {
+        return None;
+    }
+
+    let tile_mode = attr_value(element, "tileMode").unwrap_or_else(|| "clamp".to_string());
+    let kind = if gradient_type == "radial" {
+        GradientKind::Radial {
+            cx: attr_float(element, "centerX").unwrap_or(0.5),
+            cy: attr_float(element, "centerY").unwrap_or(0.5),
+            r: attr_float(element, "gradientRadius").unwrap_or(0.5),
+        }
+    } else {
+        let (x1, y1, x2, y2) = linear_gradient_coords(element, builder.viewport);
+        GradientKind::Linear { x1, y1, x2, y2 }
+    };
+
+    Some(Gradient {
+        kind,
+        stops,
+        tile_mode,
+    })
+}
+
+fn linear_gradient_coords(element: &Element, viewport: (f32, f32)) -> (f32, f32, f32, f32) {
+    if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+        attr_float(element, "startX"),
+        attr_float(element, "startY"),
+        attr_float(element, "endX"),
+        attr_float(element, "endY"),
+    ) {
+        return (x1, y1, x2, y2);
+    }
+    let angle = attr_float(element, "angle").unwrap_or(0.0);
+    linear_gradient_from_angle(angle, viewport)
+}
+
+/// Aproximación del ángulo de un gradiente lineal Android (0° = izquierda→derecha,
+/// 90° = abajo→arriba) a las coordenadas del bounding box del vector.
+fn linear_gradient_from_angle(angle: f32, (width, height): (f32, f32)) -> (f32, f32, f32, f32) {
+    let radians = angle.rem_euclid(360.0).to_radians();
+    let (ux, uy) = (radians.cos(), -radians.sin());
+    let (cx, cy) = (width / 2.0, height / 2.0);
+    let scale = (width / 2.0) * ux.abs() + (height / 2.0) * uy.abs();
+    let scale = if scale.abs() < 1e-6 { 1.0 } else { scale };
+    (
+        cx - ux * scale,
+        cy - uy * scale,
+        cx + ux * scale,
+        cy + uy * scale,
+    )
+}
+
+fn gradient_svg(id: &str, gradient: &Gradient) -> String {
+    let spread = match gradient.tile_mode.as_str() {
+        "repeat" => "repeat",
+        "mirror" => "reflect",
+        _ => "pad",
+    };
+    let mut svg = String::new();
+    match &gradient.kind {
+        GradientKind::Linear { x1, y1, x2, y2 } => {
+            svg.push_str(&format!(
+                "<linearGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\" spreadMethod=\"{spread}\" x1=\"{x1}\" y1=\"{y1}\" x2=\"{x2}\" y2=\"{y2}\">"
+            ));
+        }
+        GradientKind::Radial { cx, cy, r } => {
+            svg.push_str(&format!(
+                "<radialGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\" spreadMethod=\"{spread}\" cx=\"{cx}\" cy=\"{cy}\" r=\"{r}\">"
+            ));
+        }
+    }
+    for (offset, [r, g, b, a]) in &gradient.stops {
+        let opacity = *a as f32 / 255.0;
+        svg.push_str(&format!(
+            "<stop offset=\"{offset}\" stop-color=\"#{r:02x}{g:02x}{b:02x}\""
+        ));
+        if opacity < 1.0 {
+            svg.push_str(&format!(" stop-opacity=\"{opacity}\""));
+        }
+        svg.push_str("/>");
+    }
+    svg.push_str(match &gradient.kind {
+        GradientKind::Linear { .. } => "</linearGradient>",
+        GradientKind::Radial { .. } => "</radialGradient>",
+    });
+    svg
+}
+
+/// Resuelve un valor de atributo (literal `#...`, `@color/...`, `@android:color/...`,
+/// `@null`, etc.) a un color RGBA. Devuelve `None` si no es un color.
+fn resolve_color(value: &str, arsc: &ARSC) -> Option<[u8; 4]> {
+    resolve_color_inner(value, arsc, 0)
+}
+
+fn resolve_color_inner(value: &str, arsc: &ARSC, depth: u32) -> Option<[u8; 4]> {
+    if depth > 4 {
+        return None;
+    }
+    if let Some(color) = parse_color(value) {
+        return Some(color);
+    }
+    let name = value.trim_start_matches('@');
+    if name.is_empty() || name == "null" || name == "empty" {
+        return Some([0, 0, 0, 0]);
+    }
+    if let Some(color) = android_system_color(name) {
+        return Some(color);
+    }
+    if name.starts_with("android:") {
+        return None;
+    }
+    let resolved = arsc.get_resource_value_by_name(name)?;
+    if resolved == value {
+        return None;
+    }
+    resolve_color_inner(&resolved, arsc, depth + 1)
+}
+
+/// Colores comunes del framework Android que no viven en `resources.arsc`.
+fn android_system_color(name: &str) -> Option<[u8; 4]> {
+    match name {
+        "android:color/white" | "color/white" => Some([255, 255, 255, 255]),
+        "android:color/black" | "color/black" => Some([0, 0, 0, 255]),
+        "android:color/transparent" | "color/transparent" => Some([0, 0, 0, 0]),
+        _ => None,
+    }
+}
+
+/// Resuelve una referencia `@drawable/...` a la ruta del recurso XML (`res/...xml`).
+fn resolve_drawable_path(value: &str, arsc: &ARSC) -> Option<String> {
+    if value.ends_with(".xml") {
+        return Some(value.to_string());
+    }
+    let name = value.trim_start_matches('@');
+    if name.is_empty() || name.starts_with("android:") {
+        return None;
+    }
+    let resolved = arsc.get_resource_value_by_name(name)?;
+    if resolved.ends_with(".xml") {
+        return Some(resolved);
+    }
+    None
+}
+
+fn attr_color(element: &Element, name: &str, builder: &SvgBuilder) -> Option<[u8; 4]> {
+    let value = attr_value(element, name)?;
+    resolve_color(&value, builder.arsc)
+}
+
+/// Atributos SVG de pintado: color `#rrggbb` + opacidad (alpha del color × extra).
+fn svg_paint_attrs(kind: &str, color: [u8; 4], alpha: Option<f32>) -> String {
+    let [r, g, b, a] = color;
+    let mut opacity = a as f32 / 255.0;
+    if let Some(extra) = alpha {
+        opacity *= extra;
+    }
+    let mut attrs = format!(" {kind}=\"#{r:02x}{g:02x}{b:02x}\"");
+    if opacity < 1.0 {
+        attrs.push_str(&format!(" {kind}-opacity=\"{opacity}\""));
+    }
+    attrs
+}
+
+/// Nombre local de un elemento (ignora un posible prefijo de namespace `aapt:`).
+fn local_name(element: &Element) -> &str {
+    element
+        .name()
+        .rsplit(':')
+        .next()
+        .unwrap_or_else(|| element.name())
+}
+
+/// Lee un atributo probando el nombre desnudo y con prefijo `android:`.
+fn attr_value(element: &Element, name: &str) -> Option<String> {
+    let value = element
+        .attr(name)
+        .or_else(|| element.attr(&format!("android:{name}")))?;
+    if value.is_empty() {
+        return None;
+    }
+    Some(value.to_string())
+}
+
+fn attr_float(element: &Element, name: &str) -> Option<f32> {
+    let value = attr_value(element, name)?;
+    parse_float(&value)
+}
+
+fn parse_float(value: &str) -> Option<f32> {
+    let value = value.trim();
+    let value = value
+        .strip_suffix("dp")
+        .or_else(|| value.strip_suffix("dip"))
+        .or_else(|| value.strip_suffix("px"))
+        .or_else(|| value.strip_suffix("sp"))
+        .unwrap_or(value);
+    value.parse::<f32>().ok()
+}
+
+fn escape_xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn rasterize_svg(svg: &str) -> Option<RgbaImage> {
+    let tree = Tree::from_str(svg, &Options::default()).ok()?;
+    let mut pixmap = Pixmap::new(RENDER_SIZE, RENDER_SIZE)?;
+    resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
+    let mut pixels = pixmap.data().to_vec();
+    unpremultiply(&mut pixels);
+    Some(RgbaImage {
+        width: RENDER_SIZE,
+        height: RENDER_SIZE,
+        pixels,
+    })
+}
+
+/// Convierte RGBA premultiplicado (tiny-skia) a alfa directo.
+fn unpremultiply(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3] as u32;
+        if alpha == 0 {
+            pixel[0] = 0;
+            pixel[1] = 0;
+            pixel[2] = 0;
+            continue;
+        }
+        if alpha == 255 {
+            continue;
+        }
+        for channel in pixel.iter_mut().take(3) {
+            let premultiplied = *channel as u32;
+            *channel = ((premultiplied * 255 + alpha / 2) / alpha).min(255) as u8;
+        }
+    }
 }
 
 /// Vista plana de una activity declarada, lista para seleccionar la principal.
@@ -1106,6 +1726,108 @@ mod tests {
         let icon = read_icon(&path, &info).expect("el icono de F-Droid debería extraerse");
         assert!(icon.is_some(), "F-Droid debería tener icono");
         println!("icon_bytes={}", icon.map(|bytes| bytes.len()).unwrap_or(0));
+    }
+
+    #[test]
+    fn converts_android_argb_to_rgba() {
+        // `parse_color` convierte #AARRGGBB (Android) a RGBA directo.
+        assert_eq!(parse_color("#ff1e2a47"), Some([0x1e, 0x2a, 0x47, 0xff]));
+        assert_eq!(parse_color("#801e2a47"), Some([0x1e, 0x2a, 0x47, 0x80]));
+        assert_eq!(parse_color("#1e2a47"), Some([0x1e, 0x2a, 0x47, 0xff]));
+        assert_eq!(parse_color("#8f00"), Some([0xff, 0x00, 0x00, 0x88]));
+        assert_eq!(parse_color("#f00"), Some([0xff, 0x00, 0x00, 0xff]));
+    }
+
+    #[test]
+    fn svg_paint_separates_alpha() {
+        assert_eq!(
+            svg_paint_attrs("fill", [0x1e, 0x2a, 0x47, 0xff], None),
+            " fill=\"#1e2a47\""
+        );
+        assert_eq!(
+            svg_paint_attrs("stroke", [0x1e, 0x2a, 0x47, 0xff], Some(0.5)),
+            " stroke=\"#1e2a47\" stroke-opacity=\"0.5\""
+        );
+    }
+
+    #[test]
+    fn converts_linear_gradient_to_svg() {
+        let gradient = Gradient {
+            kind: GradientKind::Linear {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 108.0,
+                y2: 108.0,
+            },
+            stops: vec![(0.0, [255, 0, 0, 255]), (1.0, [0, 0, 255, 255])],
+            tile_mode: "clamp".to_string(),
+        };
+        let svg = gradient_svg("g0", &gradient);
+        assert!(svg.contains("<linearGradient id=\"g0\""), "{svg}");
+        assert!(svg.contains("x1=\"0\""), "{svg}");
+        assert!(svg.contains("x2=\"108\""), "{svg}");
+        assert!(svg.contains("stop-color=\"#ff0000\""), "{svg}");
+        assert!(svg.contains("stop-color=\"#0000ff\""), "{svg}");
+    }
+
+    #[test]
+    fn converts_radial_gradient_to_svg() {
+        let gradient = Gradient {
+            kind: GradientKind::Radial {
+                cx: 54.0,
+                cy: 54.0,
+                r: 54.0,
+            },
+            stops: vec![
+                (0.0, [255, 255, 255, 255]),
+                (0.5, [0, 128, 255, 255]),
+                (1.0, [0, 0, 0, 255]),
+            ],
+            tile_mode: "clamp".to_string(),
+        };
+        let svg = gradient_svg("g1", &gradient);
+        assert!(svg.contains("<radialGradient id=\"g1\""), "{svg}");
+        assert!(svg.contains("cx=\"54\""), "{svg}");
+        assert!(svg.contains("cy=\"54\""), "{svg}");
+        assert!(svg.contains("r=\"54\""), "{svg}");
+        assert_eq!(svg.matches("<stop").count(), 3, "{svg}");
+    }
+
+    #[test]
+    fn renders_adaptive_icon_with_vector_foreground() {
+        let Some(path) = std::env::var_os("APKSTART_TEST_ADAPTIVE_APK").map(PathBuf::from) else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        let info = read_apk(&path).expect("el APK debería parsearse");
+        let icon = read_icon(&path, &info)
+            .expect("el icono debería extraerse")
+            .expect("debería renderizar un icono vectorial");
+        let image = decode_png_rgba(&icon).expect("PNG RGBA decodificable");
+        assert_eq!((image.width, image.height), (512, 512));
+
+        let mut colors = BTreeSet::new();
+        for pixel in image.pixels.as_chunks::<4>().0 {
+            colors.insert((pixel[0], pixel[1], pixel[2], pixel[3]));
+            if colors.len() > 1 {
+                break;
+            }
+        }
+        assert!(colors.len() > 1, "el icono no debe ser un lienzo uniforme");
+
+        // Fondo del APK de prueba: #ff1e2a47 (RGB ~ 0x1e, 0x2a, 0x47).
+        let background = [0x1e, 0x2a, 0x47];
+        let has_background_pixel = image.pixels.as_chunks::<4>().0.iter().any(|pixel| {
+            pixel[0].abs_diff(background[0]) <= 16
+                && pixel[1].abs_diff(background[1]) <= 16
+                && pixel[2].abs_diff(background[2]) <= 16
+        });
+        assert!(
+            has_background_pixel,
+            "debería haber píxeles del color de fondo aproximado"
+        );
     }
 }
 

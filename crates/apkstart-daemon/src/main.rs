@@ -10,6 +10,7 @@ use std::time::Duration;
 use apkstart_core::Config;
 use apkstart_daemon::dbus::Daemon;
 use apkstart_daemon::manager::Manager;
+use apkstart_daemon::notifications;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -50,6 +51,34 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             interval.tick().await;
             cleanup_manager.cleanup_dead_sessions().await;
         }
+    });
+
+    let shared_manager = Arc::clone(&manager);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            match shared_manager.sync_shared().await {
+                Ok(report) if !report.is_clean() => {
+                    tracing::warn!(
+                        pushed = report.pushed,
+                        pulled = report.pulled,
+                        conflicts = report.conflicts,
+                        skipped = report.skipped,
+                        errors = report.errors.len(),
+                        "sync de carpeta compartida con incidencias"
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "sync de carpeta compartida falló"),
+            }
+        }
+    });
+
+    let notify_manager = Arc::clone(&manager);
+    tokio::spawn(async move {
+        notifications::run(notify_manager).await;
     });
 
     // Sin esta referencia la conexión (y el nombre) se liberan al salir de aquí.

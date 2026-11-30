@@ -69,6 +69,19 @@ impl Daemon {
     async fn stop_app(&self, package: String) -> Result<bool, fdo::Error> {
         self.manager.stop_app(&package).await.map_err(failed)
     }
+
+    /// Estado de la carpeta compartida como JSON de `SharedStatus`.
+    async fn get_shared_status(&self) -> Result<String, fdo::Error> {
+        let status = self.manager.shared_status().await.map_err(failed)?;
+        serde_json::to_string(&status).map_err(|error| failed(error.to_string()))
+    }
+
+    /// Fuerza una sincronización de la carpeta compartida; devuelve el reporte
+    /// como JSON de `SharedSyncReport`.
+    async fn sync_shared(&self) -> Result<String, fdo::Error> {
+        let report = self.manager.sync_shared().await.map_err(failed)?;
+        serde_json::to_string(&report).map_err(|error| failed(error.to_string()))
+    }
 }
 
 /// Estado del runtime como JSON compacto (`RuntimeStatus` no puede fallar).

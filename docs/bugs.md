@@ -153,14 +153,17 @@ el PID muerto y el siguiente `launch` crea un display nuevo.
 
 | Área | Estado | Detalle |
 |---|---|---|
-| Foco/posición multi-monitor | **Resuelto en KDE Wayland** | Helper KWin: mueve la ventana al monitor activo sin redimensionar y la enfoca. GNOME/Hyprland/X11 siguen pendientes. |
-| Iconos adaptativos | **Parcial** | Se elige la densidad máxima y se componen adaptive icons cuando foreground/background son bitmaps. Un foreground vectorial sigue cayendo al PNG con inicial. |
+| Foco/posición multi-monitor | **Resuelto salvo GNOME Wayland** | KWin (KDE Wayland/X11), Hyprland, Sway y X11 centran y enfocan sin redimensionar. GNOME Wayland no tiene API externa y queda como no-op. |
+| Iconos adaptativos | **Resuelto (bitmap y vector)** | Densidad máxima, composición adaptive y render de foreground VectorDrawable con grupos, clip-paths y gradientes lineales/radiales. Un vector no soportado cae al PNG con inicial. |
 | Red | **Parcial** | NAT de slirp; LAN/mDNS/Chromecast no transparentes. Proxy/DNS/puertos avanzados, Fase 4. |
 | Periféricos | **Parcial** | Audio/portapapeles funcionan. Cámara verificada. Gamepad visual y UHID dentro de Android verificados con 8BitDo; falta prueba audible formal del micrófono y prueba en un juego. |
 | Persistencia de ventana | **Parcial** | `window_state` existe, pero scrcpy 5.0.1 rechaza `--window-width/height` con `--flex-display`; tamaño/posición quedan para el visor propio (Fase 3). |
 | Activity principal | **Resuelto** | Se prefiere activity declarada con MAIN+LAUNCHER y, si solo hay alias, su `targetActivity`. F-Droid pasa de `IconActivity` a `MainActivity`. |
 | Sesiones tras reiniciar el daemon | **Resuelto** | Tabla `sessions` v3, `KillMode=process` y adopción por `/proc/<pid>/cmdline` (scrcpy + serial + package). Verificado reiniciando el daemon con scrcpy vivo. |
 | Micrófono del host | **Parcial** | El flag `-allow-host-audio` y `QEMU_AUDIO_IN_DRV=alsa` están puestos; el backend `pa` del emulador falla con PipeWire y falta una prueba audible formal. |
+| Carpeta compartida | **Nueva, con límites** | Sync ADB cada 5 s con firmas tamaño+mtime, conflictos preservados y borrados mandados por el host. No detecta cambios de contenido con misma firma. |
+| Notificaciones | **Nueva, con límites** | `dumpsys` + `org.freedesktop.Notifications`; sin bridge APK. No hay respuestas remotas y las notificaciones sin tag solo se cierran en el host. |
+| USB host | **Nueva, requiere udev** | `-usb-passthrough` con regla `uaccess`; el host pierde el dispositivo mientras está pasado y hace falta reiniciar Android. Falta la prueba física porque este host no tiene la regla instalada (sin sudo no se puede reclamar `/dev/bus/usb/*`). |
 
 ---
 
@@ -176,6 +179,7 @@ el PID muerto y el siguiente `launch` crea un display nuevo.
 | NAT de slirp | Evita privilegios y configuración de red | Sin bridge, LAN/mDNS/Chromecast limitados. |
 | Un solo AVD/emulador | Simplicidad del MVP | No hay aislamiento por app ni multi-instancia. |
 | scrcpy como visor | Reutiliza una base madura | Posición/tamaño dependen del compositor; visor propio en Fase 3. |
+| USB host y udev | El emulador necesita reclamar `/dev/bus/usb/*` | Regla uaccess; sin ella falla con permiso denegado. |
 | Sin Electron/Node/Java en el host | Requisito de producto | Más trabajo de integración nativa. |
 
 ---

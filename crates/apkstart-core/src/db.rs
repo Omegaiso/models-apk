@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{App, SessionRecord, WindowState};
+use crate::model::{App, SessionRecord, SharedFileState, WindowState};
 use crate::{Error, Result};
 
 const SCHEMA: &str = r#"
@@ -50,7 +50,16 @@ CREATE TABLE IF NOT EXISTS sessions (
     started_at        INTEGER NOT NULL
 );
 
-PRAGMA user_version = 3;
+CREATE TABLE IF NOT EXISTS shared_files (
+    path              TEXT PRIMARY KEY,
+    host_size         INTEGER,
+    host_mtime        INTEGER,
+    guest_size        INTEGER,
+    guest_mtime       INTEGER,
+    updated_at        INTEGER NOT NULL
+);
+
+PRAGMA user_version = 4;
 "#;
 
 pub struct Db {
@@ -114,7 +123,23 @@ impl Db {
             )?;
             version = 3;
         }
+        // v3 -> v4: firmas de la carpeta compartida para sincronización
+        // bidireccional sin sobrescribir cambios a ciegas.
         if version == 3 {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS shared_files (
+                    path              TEXT PRIMARY KEY,
+                    host_size         INTEGER,
+                    host_mtime        INTEGER,
+                    guest_size        INTEGER,
+                    guest_mtime       INTEGER,
+                    updated_at        INTEGER NOT NULL
+                );
+                PRAGMA user_version = 4;",
+            )?;
+            version = 4;
+        }
+        if version == 4 {
             Ok(())
         } else {
             Err(Error::InvalidState(format!(
@@ -319,6 +344,51 @@ impl Db {
         self.conn.execute_batch("DELETE FROM sessions;")?;
         Ok(())
     }
+
+    pub fn upsert_shared_file(&self, state: &SharedFileState) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO shared_files
+                (path, host_size, host_mtime, guest_size, guest_mtime, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(path) DO UPDATE SET
+                host_size = excluded.host_size,
+                host_mtime = excluded.host_mtime,
+                guest_size = excluded.guest_size,
+                guest_mtime = excluded.guest_mtime,
+                updated_at = excluded.updated_at",
+            params![
+                state.path,
+                state.host_size,
+                state.host_mtime,
+                state.guest_size,
+                state.guest_mtime,
+                state.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_shared_file(&self, path: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM shared_files WHERE path = ?1", [path])?;
+        Ok(())
+    }
+
+    pub fn list_shared_files(&self) -> Result<Vec<SharedFileState>> {
+        let mut statement = self.conn.prepare(
+            "SELECT path, host_size, host_mtime, guest_size, guest_mtime, updated_at
+             FROM shared_files ORDER BY path",
+        )?;
+        let files = statement
+            .query_map([], row_to_shared_file)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(files)
+    }
+
+    pub fn clear_shared_files(&self) -> Result<()> {
+        self.conn.execute_batch("DELETE FROM shared_files;")?;
+        Ok(())
+    }
 }
 
 fn path_to_string(path: Option<&Path>) -> Option<String> {
@@ -355,6 +425,17 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         title: row.get(3)?,
         log_path: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
         started_at: row.get(5)?,
+    })
+}
+
+fn row_to_shared_file(row: &rusqlite::Row<'_>) -> rusqlite::Result<SharedFileState> {
+    Ok(SharedFileState {
+        path: row.get(0)?,
+        host_size: row.get(1)?,
+        host_mtime: row.get(2)?,
+        guest_size: row.get(3)?,
+        guest_mtime: row.get(4)?,
+        updated_at: row.get(5)?,
     })
 }
 
@@ -408,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v1_database_to_v3_without_losing_data() {
+    fn migrates_v1_database_to_v4_without_losing_data() {
         // Esquema v1 (sin `categories` ni `sessions`) con una fila ya registrada.
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
@@ -443,7 +524,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
 
         // La columna migrada acepta escrituras y las conserva.
         let mut updated = app;
@@ -505,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v2_database_to_v3_adds_sessions() {
+    fn migrates_v2_database_to_v4_adds_sessions_and_shared() {
         // Esquema v2 completo (apps con categories, window_state, settings) sin
         // tabla de sesiones, tal y como lo dejó la migración 1 -> 2.
         let conn = Connection::open_in_memory().unwrap();
@@ -553,7 +634,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         assert_eq!(
             db.get_app("org.example.app").unwrap().unwrap().label,
             "Example"
@@ -562,6 +643,24 @@ mod tests {
         db.upsert_session(&SessionRecord::new("org.example.app", 99, "emulator-5556"))
             .unwrap();
         assert_eq!(db.list_sessions().unwrap().len(), 1);
+        assert!(db.list_shared_files().unwrap().is_empty());
+    }
+
+    #[test]
+    fn shared_file_roundtrip_and_clear() {
+        let db = Db::open_in_memory().unwrap();
+        let mut state = SharedFileState::new("fotos/foto.jpg");
+        state.host_size = Some(10);
+        state.host_mtime = Some(1000);
+        state.guest_size = Some(10);
+        state.guest_mtime = Some(1000);
+        db.upsert_shared_file(&state).unwrap();
+        assert_eq!(db.list_shared_files().unwrap(), vec![state.clone()]);
+        db.delete_shared_file("fotos/foto.jpg").unwrap();
+        assert!(db.list_shared_files().unwrap().is_empty());
+        db.upsert_shared_file(&state).unwrap();
+        db.clear_shared_files().unwrap();
+        assert!(db.list_shared_files().unwrap().is_empty());
     }
 
     #[test]

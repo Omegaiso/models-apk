@@ -76,6 +76,25 @@ impl Adb {
         Ok(stdout)
     }
 
+    /// Ejecuta una orden de shell completa como un solo argumento.
+    ///
+    /// Necesario para mandar pipelines, `find` o rutas con espacios sin que el
+    /// shell local las parta. El llamador debe citar los valores con
+    /// [`shell_quote`].
+    pub async fn shell_command(&self, command: &str) -> Result<String> {
+        let output = self.run(&["shell", command]).await?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Adb(format!(
+                "`adb shell {command}` falló: {}",
+                stderr.trim()
+            )));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        tracing::debug!(serial = %self.serial, command, stdout = %stdout, "adb shell");
+        Ok(stdout)
+    }
+
     pub async fn devices(path: &Path, port: u16) -> Result<Vec<AdbDevice>> {
         let mut command = Command::new(path);
         command.arg("devices");
@@ -225,6 +244,34 @@ impl Adb {
         }
     }
 
+    pub async fn push(&self, local: &Path, remote: &str) -> Result<()> {
+        let local = local.to_string_lossy().into_owned();
+        let output = self.run(&["push", &local, remote]).await?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(Error::Adb(format!(
+                "adb push falló: {}{}",
+                String::from_utf8_lossy(&output.stdout).trim(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )))
+        }
+    }
+
+    /// Crea un directorio y sus padres en Android.
+    pub async fn mkdirs(&self, remote: &str) -> Result<()> {
+        self.shell_command(&format!("mkdir -p {}", shell_quote(remote)))
+            .await
+            .map(|_| ())
+    }
+
+    /// Borra un archivo remoto; no falla si ya no existe.
+    pub async fn remove_file(&self, remote: &str) -> Result<()> {
+        self.shell_command(&format!("rm -f {}", shell_quote(remote)))
+            .await
+            .map(|_| ())
+    }
+
     pub async fn emu_kill(&self) -> Result<()> {
         let output = self.run(&["emu", "kill"]).await?;
         if output.status.success() {
@@ -260,6 +307,14 @@ impl Adb {
     }
 }
 
+/// Cita un valor para `adb shell` (sh de Android).
+pub fn shell_quote(value: &str) -> String {
+    if value.is_empty() {
+        return "''".to_string();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn parse_devices(output: &str) -> Vec<AdbDevice> {
     output
         .lines()
@@ -278,7 +333,18 @@ fn parse_devices(output: &str) -> Vec<AdbDevice> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_devices;
+    use super::{parse_devices, shell_quote};
+
+    #[test]
+    fn quotes_shell_values() {
+        assert_eq!(shell_quote("simple"), "'simple'");
+        assert_eq!(
+            shell_quote("/sdcard/ApkStartShared/mi foto.jpg"),
+            "'/sdcard/ApkStartShared/mi foto.jpg'"
+        );
+        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+        assert_eq!(shell_quote(""), "''");
+    }
 
     #[test]
     fn parses_adb_devices_output() {

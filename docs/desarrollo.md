@@ -37,6 +37,9 @@ Ejecutar:
 cargo run -p apkstart-cli -- doctor
 cargo run -p apkstart-cli -- runtime start
 cargo run -p apkstart-cli -- install --launch /ruta/app.apk
+cargo run -p apkstart-cli -- shared --sync
+cargo run -p apkstart-cli -- notifications --list
+cargo run -p apkstart-cli -- usb --json
 cargo run -p apkstart-daemon          # apkstartd en primer plano
 cargo run -p apkstart-settings        # UI GTK4
 ```
@@ -51,8 +54,12 @@ El binario es `apkstart` (paquete `apkstart-cli`). `cargo build` deja
 | Configuración, defaults, env | `crates/apkstart-core/src/config.rs` |
 | Esquema/consultas SQLite | `crates/apkstart-core/src/db.rs` |
 | `.desktop`, iconos, categorías | `crates/apkstart-core/src/desktop.rs` |
-| Parseo de APK | `crates/apkstart-apk/src/lib.rs` |
+| Parseo de APK e iconos | `crates/apkstart-apk/src/lib.rs` |
 | Emulador/ADB/scrcpy | `crates/apkstart-engine/src/` |
+| Carpeta compartida | `crates/apkstart-engine/src/shared.rs`, `db.rs`, `manager.rs` |
+| Notificaciones | `crates/apkstart-engine/src/notifications.rs`, `apkstart-daemon/src/notifications.rs` |
+| USB host | `crates/apkstart-engine/src/usb.rs`, `emulator.rs`, `packaging/udev/` |
+| Foco multi-monitor | `crates/apkstart-engine/src/window.rs` |
 | install/sync compartido | `crates/apkstart-app/src/lib.rs` |
 | Daemon, D-Bus, sesiones | `crates/apkstart-daemon/src/` |
 | CLI y fallback | `crates/apkstart-cli/src/` |
@@ -198,11 +205,23 @@ La variante **B · Centro de control** es la implementada en GTK.
 | Estado Android | `ANDROID_ADB_SERVER_PORT=5038 adb -s emulator-5556 shell dumpsys display` |
 | Recursos | `systemd-cgls --user`, `systemd-cgtop -1 -b --depth=5`, `btop` |
 
-El daemon tiene un bucle de sync cada 15 s y un limpiador de sesiones cada 5 s.
-Si una ventana se cierra a mano, el daemon la retira al comprobar
+El daemon tiene un bucle de sync de apps cada 15 s, otro de carpeta compartida
+cada 5 s, un puente de notificaciones cada 3 s y un limpiador de sesiones cada
+5 s. Si una ventana se cierra a mano, el daemon la retira al comprobar
 `/proc/<pid>/cmdline`. Las sesiones se persisten en `sessions` v3 y se adoptan al
 arrancar; `apkstartd.service` usa `KillMode=process` para que scrcpy sobreviva al
 reinicio. Si paras el servicio definitivamente, cierra antes runtime/apps.
+
+Pruebas específicas:
+
+```bash
+# Icono adaptive vectorial real (si está el APK)
+APKSTART_TEST_ADAPTIVE_APK=~/.local/share/apkstart/cache/io.github.ukpratik.lanternsudoku.apk \
+  cargo test -p apkstart-apk adaptive
+# Parser de notificaciones y carpeta compartida
+cargo test -p apkstart-engine
+cargo test -p apkstart-daemon
+```
 
 ## 8. Build de release
 

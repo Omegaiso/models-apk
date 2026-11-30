@@ -71,6 +71,8 @@ impl AndroidEmulator {
             .unwrap_or(false)
             || std::env::var_os("WAYLAND_DISPLAY").is_some();
         let session_bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some();
+        let usb_rule = Path::new("/etc/udev/rules.d/99-apkstart-usb.rules").is_file();
+        let usb_configured = !self.config.usb_passthrough.is_empty();
 
         vec![
             Check {
@@ -162,6 +164,22 @@ impl AndroidEmulator {
                     "disponible".to_string()
                 } else {
                     "no disponible; el daemon no podrá activarse por D-Bus".to_string()
+                },
+                critical: false,
+            },
+            Check {
+                name: "USB host".to_string(),
+                ok: !usb_configured || usb_rule,
+                detail: if !usb_configured {
+                    "sin dispositivos configurados".to_string()
+                } else if usb_rule {
+                    format!(
+                        "{} dispositivo(s); regla udev instalada",
+                        self.config.usb_passthrough.len()
+                    )
+                } else {
+                    "dispositivos configurados pero falta /etc/udev/rules.d/99-apkstart-usb.rules"
+                        .to_string()
                 },
                 critical: false,
             },
@@ -284,6 +302,10 @@ impl AndroidEmulator {
 
         if self.config.cold_boot {
             command.arg("-no-snapshot-load");
+        }
+
+        for device in &self.config.usb_passthrough {
+            command.arg("-usb-passthrough").arg(device.emulator_arg());
         }
 
         let mut child = command

@@ -1,0 +1,7 @@
+# Permite al usuario de la sesión activa abrir dispositivos USB para
+# `emulator -usb-passthrough`. Sin esta regla, /dev/bus/usb/* suele ser
+# root:root 0644 y el emulador falla al reclamar el dispositivo.
+#
+# Es la misma concesión que usan navegadores (WebUSB) y herramientas de
+# desarrollo: uaccess da ACL al usuario con sesión activa, no a todo el mundo.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", TAG+="uaccess"

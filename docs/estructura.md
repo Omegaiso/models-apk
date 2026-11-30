@@ -55,17 +55,21 @@ models-apk/
 
 - `src/lib.rs`: `read_apk`, `read_icon`, `read_resource`; clasificación de
   categorías y extracción de metadata con `apk-info`.
-- `examples/inspect.rs` y `examples/icon.rs`: utilidades de inspección manual.
+- `examples/inspect.rs`, `examples/icon.rs` y `examples/dump.rs`: utilidades de
+  inspección manual de metadata, iconos y recursos AXML.
 
 ### `apkstart-engine`
 
 | Archivo | Contenido |
 |---|---|
 | `src/emulator.rs` | `AndroidEmulator`: `checks`, `start`, `stop`, `status`, `ensure_running`, `is_online`; flags de QEMU, quickboot y cold boot. |
-| `src/adb.rs` | Cliente ADB con timeout, serial propio, `install`, `shell`, `list_packages`, `pull`. |
+| `src/adb.rs` | Cliente ADB con timeout, serial propio, `install`, `shell`, `shell_command`, `push`, `pull`, `mkdirs`, `remove_file` y `shell_quote`. |
 | `src/scrcpy.rs` | `ScrcpyOptions`, `ScrcpySession`: spawn, adopción por PID, logs, `wait`, `kill`; argumentos de display y `SDL_APP_ID`. |
 | `src/display.rs` | Descubre `DISPLAY`/`WAYLAND_DISPLAY` si el daemon arrancó sin el entorno gráfico. |
-| `src/window.rs` | Mueve y enfoca la ventana scrcpy en el monitor activo de KDE Wayland mediante scripting KWin; no-op fuera de KDE. |
+| `src/shared.rs` | Carpeta compartida: manifiestos host/guest, firmas tamaño+mtime, push/pull, conflictos y borrados. |
+| `src/notifications.rs` | Parser puro de `dumpsys notification --noredact`; lo comparten daemon y CLI. |
+| `src/usb.rs` | Lista `/sys/bus/usb/devices` y construye `-usb-passthrough`. |
+| `src/window.rs` | Centra y enfoca la ventana scrcpy en el monitor activo: KWin, Hyprland, Sway y X11; GNOME Wayland no-op. |
 | `src/error.rs` | Errores del motor. |
 
 ### `apkstart-app`
@@ -77,15 +81,16 @@ models-apk/
 
 | Archivo | Contenido |
 |---|---|
-| `src/main.rs` | Arranque tokio, recuperación/adopción de sesiones, conexión D-Bus, sync cada 15 s y limpieza cada 5 s. |
-| `src/manager.rs` | `Manager`: runtime, apps, install, sync, launch/stop con lock por package, mapa de sesiones, persistencia/adopción y PID liveness. |
+| `src/main.rs` | Arranque tokio, recuperación/adopción de sesiones, conexión D-Bus, sync de apps cada 15 s, carpeta compartida cada 5 s, notificaciones cada 3 s y limpieza de sesiones. |
+| `src/manager.rs` | `Manager`: runtime, apps, install, sync, launch/stop con lock por package, mapa de sesiones, persistencia/adopción, carpeta compartida y PID liveness. |
+| `src/notifications.rs` | Puente a `org.freedesktop.Notifications`: publica, actualiza, cierra y resuelve acciones. |
 | `src/dbus.rs` | Interfaz `org.apkstart.Manager1` y serialización JSON. |
 
 ### `apkstart-cli`
 
 | Archivo | Contenido |
 |---|---|
-| `src/main.rs` | Comandos `clap`: doctor, setup, sync, runtime, install, launch, list, uninstall, stop, settings, export-log. |
+| `src/main.rs` | Comandos `clap`: doctor, setup, sync, runtime, install, launch, list, uninstall, stop, shared, notifications, usb, peripherals, settings, export-log. |
 | `src/daemon.rs` | Cliente D-Bus con fallback al modo directo si `apkstartd` no está. |
 
 ### `apkstart-settings`
@@ -116,6 +121,9 @@ apkstart launch [--title] [--size] [--dpi] <package>
 apkstart list [--json]
 apkstart uninstall <package>
 apkstart stop <package>
+apkstart shared [--json] [--sync] [--open] [--enable on|off] [--dir RUTA]
+apkstart notifications [--json] [--list] [--enable on|off]
+apkstart usb [--json] [--attach VID:PID] [--detach VID:PID] [--clear] [--restart]
 apkstart settings
 apkstart export-log
 ```
@@ -125,7 +133,7 @@ probar otros perfiles de display sin tocar la configuración global.
 
 ## 4. Esquema SQLite
 
-`PRAGMA user_version = 2`. Motor `rusqlite` con `bundled` y WAL.
+`PRAGMA user_version = 4`. Motor `rusqlite` con `bundled` y WAL.
 
 ### `apps`
 
@@ -162,6 +170,12 @@ Se usa para persistir tamaño/estado; scrcpy 5.0.1 no aplica width/height con
 ventana y se usa al arrancar `apkstartd` para adoptar un scrcpy vivo. El servicio
 lleva `KillMode=process` para que el hijo sobreviva al reinicio del daemon.
 
+### `shared_files` (v4)
+
+`path PK, host_size, host_mtime, guest_size, guest_mtime, updated_at`. Guarda la
+última firma sincronizada de cada archivo para decidir push, pull, conflicto o
+borrado sin leer todo el contenido en cada pasada.
+
 ## 5. Rutas y variables
 
 | Variable | Default | Efecto |
@@ -178,6 +192,12 @@ lleva `KillMode=process` para que el hijo sobreviva al reinicio del daemon.
 | `APKSTART_CAMERA_FRONT` | `none` | cámara frontal |
 | `APKSTART_HOST_AUDIO` | `true` | micrófono del host → Android (`-allow-host-audio`) |
 | `APKSTART_GAMEPAD` | `true` | gamepad UHID de scrcpy |
+| `APKSTART_SHARED` | `true` | activa la carpeta compartida |
+| `APKSTART_SHARED_DIR` | `~/ApkStartShared` | carpeta del host |
+| `APKSTART_SHARED_GUEST_DIR` | `/sdcard/ApkStartShared` | carpeta en Android |
+| `APKSTART_SHARED_MAX_MB` | `256` | límite por archivo (0 = sin límite) |
+| `APKSTART_NOTIFICATIONS` | `true` | puente de notificaciones |
+| `APKSTART_USB_PASSTHROUGH` | — | lista `VID:PID,VID:PID` para el emulador |
 | `QEMU_AUDIO_IN_DRV` | `alsa` (si el micrófono está activo) | backend de entrada del emulador; `pa` falla en algunos hosts PipeWire |
 | `APKSTART_SCRCPY` | autodetectado | binario scrcpy |
 | `APKSTART_SCRCPY_SERVER` | autodetectado | `scrcpy-server` |
@@ -189,6 +209,8 @@ lleva `KillMode=process` para que el hijo sobreviva al reinicio del daemon.
 Los ajustes de periféricos también viven en `config.toml` (`camera_back`,
 `camera_front`, `host_audio_input`, `gamepad_uhid`) y se guardan con
 `Config::save_peripheral_settings`, que conserva el resto de claves del archivo.
+La carpeta compartida, las notificaciones y el USB tienen sus propios
+`save_*_settings` en `Config`, todos conservando el resto del TOML.
 
 Rutas:
 
@@ -205,7 +227,8 @@ Rutas:
 ## 6. Empaquetado
 
 `packaging/install.sh` instala los tres binarios en `$PREFIX/bin`, la licencia,
-las unidades de systemd/D-Bus, los `.desktop` y ejecuta el hook de `binfmt_misc`.
+las unidades de systemd/D-Bus, los `.desktop`, la regla udev
+`99-apkstart-usb.rules` y ejecuta el hook de `binfmt_misc`.
 Está pensado para que los paquetes de distro repliquen exactamente los mismos
 pasos; ver [`packaging/README.md`](../packaging/README.md).
 

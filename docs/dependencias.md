@@ -34,6 +34,8 @@ Versiones declaradas en `Cargo.toml` (workspace). La UI fija
 | Crate | Versión | Uso | Licencia |
 |---|---|---|---|
 | `apk-info` | 1.1 | Parseo de APK/AXML/ARSC | Apache-2.0 |
+| `apk-info-xml` | 1.1 | Árbol XML de VectorDrawable | Apache-2.0 |
+| `resvg` / `usvg` | 0.45 | Rasterizado del foreground vectorial de adaptive icons | MPL-2.0 |
 | `clap` | 4.6 | CLI con derive | MIT/Apache-2.0 |
 | `dirs` | 7.0 | Rutas XDG | MIT/Apache-2.0 |
 | `gtk4` | 0.11 | Bindings GTK4 | MIT |
@@ -46,7 +48,8 @@ Versiones declaradas en `Cargo.toml` (workspace). La UI fija
 | `tokio` | 1.54 | Runtime async, procesos, timeouts | MIT |
 | `toml` | 1.2 | `config.toml` | MIT/Apache-2.0 |
 | `tracing` / `tracing-subscriber` | 0.1 / 0.3 | Logs | MIT |
-| `zbus` | 6.5 | D-Bus de sesión | MIT |
+| `zbus` | 6.5 | D-Bus de sesión y notificaciones | MIT |
+| `futures-util` | 0.3 | Streams de señales D-Bus | MIT/Apache-2.0 |
 | `anyhow` | 1.0 | Errores de aplicación | MIT/Apache-2.0 |
 
 `rusqlite` usa `bundled`, así que no hace falta `libsqlite3-dev`. `apk-info`
@@ -72,6 +75,8 @@ arrastra su propio parser; no se reimplementa AXML.
 | `binfmt_misc` | módulo del kernel | Para `./app.apk` | Registro en `/proc/sys/fs/binfmt_misc`. |
 | Webcam V4L2 | `/dev/video*` | Opcional | Cámara del host para el emulador (`-camera-back webcam0`). |
 | Mando Linux input | `/dev/input/*` | Opcional | Reenvío UHID con scrcpy. |
+| `udev` + `udevadm` | — | Para USB host | Regla `99-apkstart-usb.rules` (uaccess) y recarga de reglas. |
+| `hyprctl` / `swaymsg` / `xdotool` + `xrandr` | — | Opcional | Recentrado multi-monitor según compositor. |
 
 El emulador incluye QEMU; **no** se instala QEMU del sistema. El SDK y la imagen
 de Google no se redistribuyen: cada usuario los descarga y acepta sus licencias.
@@ -98,6 +103,7 @@ Datos medidos, no mínimos garantizados:
 | Android Emulator | Propietario de Google | No. |
 | Imágenes `google_apis` / Play | Propietario de Google | No; el usuario las instala y acepta. |
 | GTK4 / libadwaita | LGPL-2.1 | Se enlazan dinámicamente. |
+| `resvg` / `usvg` | MPL-2.0 | Sí, como dependencia (copyleft a nivel de archivo). |
 | Crates Rust | MIT/Apache-2.0 (salvo indicación) | Sí. |
 
 El proyecto no incluye APK, imágenes de Android, emulador ni binarios de Google

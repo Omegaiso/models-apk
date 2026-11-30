@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use apkstart_app::SyncReport;
 use apkstart_core::{App, Config, Db, RuntimeStatus, SessionRecord, now_unix};
-use apkstart_engine::{AndroidEmulator, ScrcpyOptions, ScrcpySession};
+use apkstart_engine::{
+    Adb, AndroidEmulator, ScrcpyOptions, ScrcpySession, SharedFolder, SharedStatus,
+    SharedSyncReport,
+};
 
 /// Estado compartido del daemon.
 ///
@@ -21,6 +24,7 @@ pub struct Manager {
     launcher: PathBuf,
     sessions: tokio::sync::Mutex<HashMap<String, ScrcpySession>>,
     operation: tokio::sync::Mutex<()>,
+    shared_lock: tokio::sync::Mutex<()>,
     package_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
@@ -36,6 +40,7 @@ impl Manager {
             launcher,
             sessions: tokio::sync::Mutex::new(HashMap::new()),
             operation: tokio::sync::Mutex::new(()),
+            shared_lock: tokio::sync::Mutex::new(()),
             package_locks: std::sync::Mutex::new(HashMap::new()),
         }
     }
@@ -132,6 +137,26 @@ impl Manager {
         apkstart_app::sync_apps(&self.config, refresh, true, &self.launcher)
             .await
             .map_err(|error| format!("{error:#}"))
+    }
+
+    /// Estado de la carpeta compartida (no requiere el runtime encendido).
+    pub async fn shared_status(&self) -> Result<SharedStatus, String> {
+        SharedFolder::new(self.fresh_config()).status()
+    }
+
+    /// Sincroniza la carpeta compartida una vez. Si el runtime está apagado no
+    /// es un error: simplemente no hay nada que hacer.
+    pub async fn sync_shared(&self) -> Result<SharedSyncReport, String> {
+        let config = self.fresh_config();
+        if !config.shared_enabled {
+            return Ok(SharedSyncReport::default());
+        }
+        let _guard = self.shared_lock.lock().await;
+        let adb = Adb::new(&config);
+        if !adb.is_online().await {
+            return Ok(SharedSyncReport::default());
+        }
+        SharedFolder::new(config).sync(&adb).await
     }
 
     /// Abre la ventana scrcpy de un package y devuelve el pid de scrcpy.

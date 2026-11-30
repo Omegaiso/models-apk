@@ -175,7 +175,7 @@ las apps compartirían la clase `scrcpy`.
 | Cámara | Emulador `-camera-back/-camera-front` con `emulated`, `none` o `webcamN`; la lista sale de `emulator -webcam-list`. | Verificada con la webcam del host en la app Camera. |
 | Gamepad | scrcpy `--gamepad=uhid` (Android 12+); `--gamepad=disabled` si se apaga. | Configurable (`gamepad_uhid`); UHID verificado con 8BitDo dentro de Android. |
 | Portapapeles | Sincronización de scrcpy (texto/URL). | Activo. |
-| USB | — | Fuera del MVP. |
+| USB | Emulador `-usb-passthrough vendorid=VID,productid=PID,hostbus=BUS,hostport=DEVPATH`; regla udev `uaccess`. | Configurable por lista; requiere reiniciar Android. |
 
 Los ajustes se guardan en `~/.config/apkstart/config.toml` y se consultan/cambian con
 `apkstart peripherals [--json]`:
@@ -209,6 +209,70 @@ PS5) basadas en el laboratorio visual; el dibujo muestra sticks, D-pad, botones,
 bumpers, gatillos, touchpad y LEDs. Los valores de ejes y botones del panel
 lateral son siempre los crudos del dispositivo.
 
+### Carpeta compartida
+
+`~/ApkStartShared` (configurable con `shared_dir`) se sincroniza con
+`/sdcard/ApkStartShared` mediante `adb push`/`adb pull` cada 5 s. No se usa 9p:
+el kernel del emulador no lo expone. La tabla `shared_files` guarda la firma
+tamaño+mtime de cada lado; así se distingue “cambió el host” de “cambió Android”
+sin leer el contenido en cada pasada.
+
+- Solo host cambió → push. Solo Android cambió → pull.
+- Ambos cambiaron → se baja la versión de Android como
+  `archivo.conflict-AAAAMMDD-HHMMSS-guest.ext` (UTC) y la del host pasa a ser la
+  canónica en ambos lados.
+- El host manda en los borrados: si borras en el host, se borra en Android; si
+  borras en Android pero el host no cambió, se restaura.
+- `shared_max_mb` omite archivos grandes; los errores se devuelven en el reporte
+  y no bloquean el resto.
+- `adb push` conserva el mtime; `adb pull` no, por eso se vuelve a firmar el
+  archivo local tras cada descarga.
+
+### Notificaciones
+
+No hay bridge APK en el MVP. `apkstartd` ejecuta cada 3 s
+`dumpsys notification --noredact`, parsea los bloques `notification=` y publica
+las apps registradas en `org.freedesktop.Notifications` con acciones
+**Abrir** y **Descartar**.
+
+- El primer poll solo siembra el estado: al reiniciar el daemon no se repiten
+  notificaciones antiguas.
+- `Abrir` llama a `Manager::launch(package)`; `Descartar` cierra la notificación
+  del host y usa `service call notification 8` (transacción 8 de
+  `INotificationManager.cancelNotificationWithTag`) con el UID shell.
+- Si el usuario cierra la notificación del escritorio, se intenta descartar
+  también en Android y se suprime hasta que el contenido cambie.
+- Las notificaciones sin tag no se descartan en Android con este método, solo en
+  el host.
+
+### USB host
+
+El emulador oficial acepta `-usb-passthrough`; `apkstart usb` lista
+`/sys/bus/usb/devices`, guarda `usb_passthrough` en TOML y añade el argumento al
+arrancar. Requiere:
+
+1. Regla udev `99-apkstart-usb.rules` con `TAG+="uaccess"` para que el usuario
+   de la sesión pueda reclamar `/dev/bus/usb/*`.
+2. Reiniciar Android (`apkstart usb --attach VID:PID --restart`).
+
+El host pierde el dispositivo mientras está pasado al guest. No se puede pasar
+el mismo dispositivo a dos emuladores.
+
+### Multimonitor
+
+`apkstart-engine/src/window.rs` elige el compositor en tiempo de ejecución:
+
+| Entorno | Mecanismo |
+|---|---|
+| KDE Wayland/X11 | Script KWin efímero por D-Bus: `workspace.activeScreen.geometry`, `frameGeometry` y `workspace.activeWindow`. |
+| Hyprland | `hyprctl -j monitors/clients` + `movewindowpixel exact` + `focuswindow`. |
+| Sway | `swaymsg -t get_outputs/get_tree` + `move position` + `focus`. |
+| X11 | `xdotool` para mover/activar y `xrandr` para elegir el monitor del puntero. |
+| GNOME Wayland | Sin API externa soportada; no-op. |
+
+Ningún camino redimensiona la ventana: solo la centra en el monitor activo y le
+da foco. Si la ventana aún no existe, se sondea durante ~10 s.
+
 ## 6. Sincronización con el escritorio
 
 - `apkstartd` ejecuta un bucle cada **15 s**:
@@ -221,6 +285,8 @@ lateral son siempre los crudos del dispositivo.
   y el CLI sincroniza en modo directo (`--if-running --quiet`).
 - Un limpiador cada **5 s** retira sesiones scrcpy cuyo PID ya no existe (por
   ejemplo, al cerrar la ventana a mano).
+- Otro bucle cada **5 s** sincroniza la carpeta compartida si el runtime está
+  online, y el puente de notificaciones sondea Android cada **3 s**.
 
 ## 7. D-Bus
 
@@ -236,6 +302,8 @@ Servicio de sesión `org.apkstart.Manager1`, objeto `/org/apkstart/Manager1`.
 | `Sync` | `refresh: bool` | `(added, removed)` |
 | `Launch` | `package: String` | PID de scrcpy |
 | `StopApp` | `package: String` | `bool` (existía) |
+| `GetSharedStatus` | — | `SharedStatus` en JSON |
+| `SyncShared` | — | `SharedSyncReport` en JSON |
 
 La activación D-Bus está en `packaging/dbus/org.apkstart.Manager1.service.in`.
 El servicio de systemd es de usuario (`apkstartd.service`) y entra en
@@ -253,9 +321,11 @@ El servicio de systemd es de usuario (`apkstartd.service`) y entra en
 | `~/.local/state/apkstart/emulator.log` | Log del emulador. |
 | `~/.local/state/apkstart/sessions/<package>.log` | Log de scrcpy por app. |
 
-Esquema SQLite actual: `PRAGMA user_version = 3` con tablas `apps`,
-`window_state`, `sessions` y `settings`. `sessions` guarda package, PID, serial,
-título, log y timestamp para adoptar scrcpy tras reiniciar el daemon.
+Esquema SQLite actual: `PRAGMA user_version = 4` con tablas `apps`,
+`window_state`, `sessions`, `shared_files` y `settings`. `sessions` guarda
+package, PID, serial, título, log y timestamp para adoptar scrcpy tras reiniciar
+el daemon. `shared_files` guarda la última firma tamaño+mtime de host y Android
+por ruta.
 
 ## 9. Concurrencia
 
@@ -279,7 +349,17 @@ título, log y timestamp para adoptar scrcpy tras reiniciar el daemon.
   emulador o cambia el puerto ADB, las sesiones se descartan.
 - **Persistencia de tamaño/posición:** `window_state` existe, pero scrcpy 5.0.1
   no acepta `--window-width/height` junto a `--flex-display`; el visor propio de
-  Fase 3 deberá aplicarlo. En KDE Wayland, `window.rs` solo recentra y enfoca.
+  Fase 3 deberá aplicarlo. El helper multi-monitor solo recentra y enfoca.
+- **Carpeta compartida:** usa firmas tamaño+mtime, no SHA-256; un cambio de
+  contenido con el mismo tamaño y mtime no se detecta hasta que cambie la firma.
+  Los archivos grandes se omiten y los borrados de Android se restauran desde el
+  host (el host es la fuente de verdad).
+- **Notificaciones:** dependen de `dumpsys` y del UID shell; no hay acciones
+  remotas de respuesta y las notificaciones sin tag no se cancelan en Android.
+- **USB:** depende de udev/uaccess y de que el emulador pueda reclamar el
+  dispositivo; el host lo pierde mientras está pasado.
+- **Multimonitor:** GNOME Wayland no permite mover ventanas externas; el helper
+  no hace nada ahí.
 - **GPU global, no por proceso.** El kernel no atribuye uso de GPU a un PID; la
   UI muestra el agregado de sysfs.
 - **NAT de slirp.** LAN, mDNS y Chromecast no son transparentes; proxy/DNS/puertos

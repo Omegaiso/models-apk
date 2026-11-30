@@ -21,6 +21,9 @@ cargo run -p apkstart-cli -- doctor
 cargo run -p apkstart-cli -- setup
 cargo run -p apkstart-cli -- sync
 cargo run -p apkstart-cli -- peripherals
+cargo run -p apkstart-cli -- shared --sync
+cargo run -p apkstart-cli -- notifications --list
+cargo run -p apkstart-cli -- usb --json
 cargo run -p apkstart-cli -- runtime restart
 cargo run -p apkstart-daemon            # apkstartd en primer plano
 cargo run -p apkstart-settings          # UI GTK4/libadwaita
@@ -60,13 +63,17 @@ target/debug/apkstart runtime stop
 - **Identidad de ventana:** `apkstart-engine` exporta `SDL_APP_ID=io.github.apkstart.<pkg>` a scrcpy. No lo quites: sin eso todas las apps usan la clase `scrcpy` y pierden icono/agrupación. El `.desktop` y `StartupWMClass` usan el mismo id.
 - **Sesiones scrcpy:** el daemon guarda `package → ScrcpySession` y persiste `sessions` v3 en SQLite. `KillMode=process` en `apkstartd.service` deja que scrcpy sobreviva al reinicio del daemon; al arrancar, `Manager::recover_sessions()` valida `/proc/<pid>/cmdline` (scrcpy + serial + `--start-app=<package>`) y adopta el PID. Si paras el servicio definitivamente, ejecuta antes `apkstart runtime stop` para no dejar emulador/scrcpy huérfanos.
 - **Launch concurrente:** `Manager` usa un lock por package durante comprobación + arranque + spawn, y `operation` serializa el arranque del runtime. No vuelvas a soltar el lock entre `ensure_running` y `ScrcpySession::spawn`; es la causa histórica de la ventana negra.
-- **Foco/posición KDE:** `apkstart-engine/src/window.rs` carga un script KWin efímero que busca la ventana por `SDL_APP_ID`/título, la centra en `workspace.activeScreen.geometry` sin redimensionar y asigna `workspace.activeWindow`. Solo KDE Wayland; GNOME/Hyprland no.
+- **Foco/posición KDE:** `apkstart-engine/src/window.rs` carga un script KWin efímero que busca la ventana por `SDL_APP_ID`/título, la centra en `workspace.activeScreen.geometry` sin redimensionar y asigna `workspace.activeWindow`. Funciona en KDE Wayland y X11; el resto de entornos se cubre en el punto de multimonitor.
 - **Entorno gráfico del daemon:** si `DISPLAY`/`WAYLAND_DISPLAY` faltan, `apkstart-engine/src/display.rs` los deduce de `/tmp/.X11-unix` y `$XDG_RUNTIME_DIR/wayland-*` y los pasa a emulador/scrcpy. No asumas que systemd importó el entorno de la sesión al arrancar.
 - **Periféricos:** cámara con `-camera-back/-camera-front` (`emulator -webcam-list` para `webcamN`); micrófono con `-allow-host-audio` + `QEMU_AUDIO_IN_DRV=alsa` (el driver `pa` del emulador falla con PipeWire); gamepad con scrcpy `--gamepad=uhid`. Se guardan en `config.toml` (`camera_back`, `camera_front`, `host_audio_input`, `gamepad_uhid`) y se editan con `apkstart peripherals`. El daemon recarga la config en `start_runtime`/`launch`; cámara y micrófono requieren `runtime restart`, el gamepad se aplica a la próxima ventana. UHID verificado con 8BitDo dentro de Android (`045E:028E`); falta prueba audible del micrófono y prueba en juego.
+- **Carpeta compartida:** `~/ApkStartShared` ↔ `/sdcard/ApkStartShared` se sincroniza con `adb push`/`pull` cada 5 s (el kernel del emulador no expone 9p). La firma tamaño+mtime se guarda en `shared_files` (SQLite v4). El host manda en los borrados; si cambian ambos lados se conserva Android como `*.conflict-AAAAMMDD-HHMMSS-guest.ext` (UTC). No uses `adb sync` ingenuo ni sobrescribas sin baseline.
+- **Notificaciones:** no hay bridge APK. `apkstartd` lee `dumpsys notification --noredact` cada 3 s, filtra apps registradas y publica en `org.freedesktop.Notifications`; “Abrir” lanza la app y “Descartar” usa `service call notification 8` (transacción 8 de `INotificationManager`). El primer poll solo siembra el estado para no repetir notificaciones al reiniciar.
+- **USB host:** `usb_passthrough` en `config.toml` se traduce a `-usb-passthrough vendorid=VID,productid=PID,hostbus=BUS,hostport=DEVPATH`. Requiere reiniciar Android y la regla udev `99-apkstart-usb.rules` (uaccess); sin ella `/dev/bus/usb/*` no es escribible por el usuario.
+- **Multimonitor:** KDE/KWin (Wayland y X11) recentra con scripting KWin; Hyprland y Sway usan `hyprctl`/`swaymsg`; X11 usa `xdotool` + `xrandr`. GNOME Wayland no tiene API externa soportada y se deja como no-op.
 - **Densidad de apps:** el display virtual es **552×984 a 215 dpi = 411 dp** (ancho de un Pixel 6), con `--flex-display`. Android dibuja por dp: si bajas el dpi, el texto crece y cabe menos; si lo subes, parece un teléfono pequeño. Al redimensionar la ventana el display cambia de píxeles con dpi fijo, así que el ancho lógico crece en vez de hacer zoom. No cambies `display_dpi` sin recalcular `dpi = round(ancho_px × 160 / ancho_dp)`.
 - **UI de ajustes responsive:** `AdwBreakpointBin` colapsa el `AdwOverlaySplitView` a overlay por debajo de 800 px (botón de menú en el header) y el contenido se limita con `AdwClamp` a 1120 px. Las tarjetas usan `GtkFlowBox` homogéneo (`360`/`380` px mínimo): 3 columnas en ancho, 1 en ventana estrecha. Requiere libadwaita con features `v1_4` y `gtk_v4_10`; sin ellas no existen `OverlaySplitView` ni `BreakpointBin`.
 - **Configuración:** `~/.config/apkstart/config.toml` (opcional) + variables `APKSTART_*`; `APKSTART_CONFIG` cambia el archivo. SDK por defecto `~/Android/Sdk`; scrcpy se autodetecta en `PATH` o `~/.local/opt/scrcpy`.
-- **Datos:** SQLite en `~/.local/share/apkstart/apkstart.db`, esquema con `PRAGMA user_version` (hoy 2, categorías; el daemon añadirá 3). No cambies columnas sin migración.
+- **Datos:** SQLite en `~/.local/share/apkstart/apkstart.db`, esquema con `PRAGMA user_version` (hoy 4: categorías, sesiones y `shared_files`). No cambies columnas sin migración.
 - **Categorías:** los `.desktop` usan `Categories=` freedesktop a partir de `android:appCategory` + heurísticas de package/label; un `sync --refresh` regenera entradas antiguas.
 - **APK:** el parser es `apk-info` (Apache-2.0), no un AXML propio. Entradas: `read_apk`, `read_icon` y `read_resource`.
 - **Activity:** `apk-info` devuelve la primera activity de launcher; en F-Droid sale `IconActivity`. `scrcpy --start-app` abre bien, pero no asumas que `App.activity` es la principal.
@@ -84,7 +91,7 @@ target/debug/apkstart runtime stop
 
 - `apkstart-core`: `Config`, `Db`, modelos, `.desktop`/iconos, errores.
 - `apkstart-apk`: wrapper de `apk-info`; `read_apk`, `read_resource`.
-- `apkstart-engine`: `AndroidEmulator` (checks/arranque/parada), `Adb`, `ScrcpySession` (hijo o PID adoptado) y `window.rs` (foco KWin).
+- `apkstart-engine`: `AndroidEmulator` (checks/arranque/parada y `-usb-passthrough`), `Adb`, `ScrcpySession` (hijo o PID adoptado), `shared.rs` (sync ADB), `notifications.rs` (parser de dumpsys), `usb.rs` (sysfs) y `window.rs` (foco KWin/Hyprland/Sway/X11).
 - `apkstart-app`: install/registro/sync compartido entre CLI y daemon; aquí vive `register_app_from_apk` y `sync_apps`.
 - `apkstart-daemon`: `Manager` (sesiones scrcpy en memoria, install/sync con lock) + `apkstartd` D-Bus y bucle de sync.
 - `apkstart-cli`: binario `apkstart`; `src/daemon.rs` es el cliente D-Bus con fallback directo.

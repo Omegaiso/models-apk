@@ -31,8 +31,11 @@ Sin Electron, sin Node y sin el escritorio Android.
 - Ofrece una UI de ajustes con estado del runtime, apps, CPU/RAM/GPU, integración y logs.
 - **Periféricos**: audio y portapapeles con scrcpy, cámara del host, micrófono del host y gamepad UHID, configurables y con botón **Probar** en cada tarjeta de Ajustes.
 - **Probador de mando**: cinco siluetas (Xbox, Switch Pro, PS3, PS4 y PS5) con sticks, D-pad, gatillos, touchpad y botones en vivo; la silueta se elige desde la propia ventana.
-- **Sesiones persistentes**: scrcpy se adopta tras reiniciar el daemon; en KDE Wayland la ventana se centra y enfoca en el monitor activo.
-- **Metadatos**: activity principal real y selección de icono por densidad/adaptive bitmap.
+- **Sesiones persistentes**: scrcpy se adopta tras reiniciar el daemon; la ventana se centra y enfoca en el monitor activo en KDE, Hyprland, Sway y X11.
+- **Metadatos**: activity principal real, icono de máxima densidad y adaptive icons con foreground bitmap o vectorial (incluye gradientes).
+- **Carpeta compartida**: `~/ApkStartShared` ↔ `/sdcard/ApkStartShared` por ADB, con conflictos sin sobrescritura silenciosa.
+- **Notificaciones**: las apps registradas se reenvían al escritorio y se pueden abrir o descartar desde la notificación.
+- **USB host**: pasa un dispositivo USB concreto al emulador (`-usb-passthrough`); requiere reiniciar Android.
 
 ## Capturas
 
@@ -108,7 +111,7 @@ cd models-apk
 # Fedora:          sudo dnf install gcc pkgconf-pkg-config gtk4-devel libadwaita-devel
 
 cargo build --release --locked
-sudo packaging/install.sh        # instala binarios, .desktop y binfmt_misc
+sudo packaging/install.sh        # binarios, .desktop, binfmt_misc y regla USB
 apkstart setup                   # integración del usuario actual (MIME + daemon)
 apkstart doctor                  # comprueba KVM, SDK, AVD, scrcpy y Wayland
 ```

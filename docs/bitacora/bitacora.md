@@ -435,6 +435,17 @@
 - **Límite encontrado**: `scrcpy 5.0.1` rechaza `--window-width/--window-height` junto a `--flex-display`; se retiraron esos flags. La persistencia real de tamaño/posición queda para el visor propio (Fase 3); en KDE solo se recentra y enfoca.
 - **Verificación**: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo test --workspace` (79 tests); prueba funcional con emulador, F-Droid, 5 launches concurrentes, adopción tras reinicio, KWin multi-monitor e icono/activity reales.
 
+### 2026-11-30 — MVP ampliado: carpeta compartida, notificaciones, icons vectoriales, multimonitor y USB
+
+- **Carpeta compartida**: `~/ApkStartShared` ↔ `/sdcard/ApkStartShared` por ADB (el kernel del emulador no expone 9p). Nueva tabla `shared_files` (SQLite v4) con firmas tamaño+mtime; push/pull cada 5 s, conflictos preservados como `*.conflict-AAAAMMDD-HHMMSS-guest.ext`, borrados mandados por el host y límite `shared_max_mb`. CLI `apkstart shared` y tarjeta en Integración.
+- **Notificaciones**: `apkstartd` lee `dumpsys notification --noredact` cada 3 s, filtra apps registradas y publica en `org.freedesktop.Notifications` con Abrir/Descartar. Sin bridge APK; descarte con la transacción 8 de `INotificationManager`. Parser compartido en `apkstart-engine/src/notifications.rs`; primer poll solo siembra para no repetir avisos.
+- **Adaptive icons vectoriales**: `apkstart-apk` convierte VectorDrawable a SVG y lo rasteriza con `resvg`. Soporta grupos, clip-paths, colores ARGB/referencias, gradientes lineales/radiales y `<aapt:attr>`. Probado con `io.github.ukpratik.lanternsudoku` (foreground vectorial + gradiente radial): PNG 512×512 con fondo `#1e2a47` y varias formas.
+- **Multimonitor**: `window.rs` elige compositor. KWin (KDE Wayland/X11) mantiene el script; Hyprland usa `hyprctl -j monitors/clients`; Sway usa `swaymsg`; X11 usa `xdotool` + `xrandr`; GNOME Wayland queda como no-op documentado.
+- **USB host**: listado por `/sys/bus/usb/devices` y `-usb-passthrough vendorid=…,productid=…,hostbus=…,hostport=…`. CLI `apkstart usb`, tarjeta en Periféricos y regla udev `packaging/udev/99-apkstart-usb.rules` (uaccess). Requiere reiniciar Android; pendiente de prueba física por permisos udev en este host.
+- **UI**: Integración muestra carpeta compartida (abrir/sincronizar) y un interruptor de notificaciones; Periféricos muestra los USB configurados y un diálogo para conectarlos/desconectarlos con reinicio.
+- **Base de datos**: migración 3→4 con `shared_files`; backup v3 en `/tmp/opencode/apkstart-v3.db` y pruebas de migración v1/v2→v4.
+- **Verificación**: `cargo fmt --check`, clippy `-D warnings` (workspace, incluida la UI) y 111 tests verdes. Pruebas funcionales: push/pull/conflicto/borrado de la carpeta compartida con ADB; `Notify` real capturado con `dbus-monitor` al publicar una notificación; icono adaptive vectorial instalado como PNG 512×512 con 345 colores; F-Droid centrado y activo en el monitor `(1920,0)` con KWin. USB queda pendiente de prueba física: falta la regla udev en este host (sin sudo no se puede reclamar `/dev/bus/usb/*`), aunque el listado y el guardado de configuración están verificados.
+
 ---
 
 ## 6. Bloqueos y riesgos activos
@@ -448,16 +459,20 @@
 | `sudo` con contraseña | Activo | Instalación local en `~/Android/Sdk`; paquetes del sistema cuando el usuario autorice |
 | Input sintético en KDE Wayland | Activo | Validar manualmente; para automatizar, usar XWayland o cargar `uinput` con permiso |
 | Identidad de ventana (`app_id`) única por app | Resuelto | `SDL_APP_ID=io.github.apkstart.<pkg>` + `.desktop` con el mismo nombre y `StartupWMClass` |
-| Icono de alta resolución / adaptive icons | Parcial | Se elige la máxima densidad y se componen adaptive bitmap; un foreground vectorial sigue usando el fallback con inicial |
+| Icono de alta resolución / adaptive icons | Resuelto | Densidad máxima, adaptive bitmap y VectorDrawable rasterizado con resvg (grupos, clip-paths y gradientes) |
 | Timer de sincronización atado al binario | Resuelto en gran parte | El daemon hace el sync; el timer solo queda como respaldo si `apkstartd` no está. Repetir `setup` si se mueve el binario. |
 | `./app.apk` requiere root y binfmt | Conocido | Script `packaging/binfmt/install.sh`; no se registró en esta sesión |
-| Activity principal | Activo | `apk-info` devuelve la primera activity de launcher (`IconActivity` en F-Droid); `scrcpy --start-app` funciona, pero la metadata debe corregirse |
+| Activity principal | Resuelto | Se prefiere MAIN+LAUNCHER y se resuelve el alias con `targetActivity`; F-Droid usa `MainActivity` |
 | Daemon y D-Bus | Parcial | `sessions` v3 y adopción de scrcpy resueltas; faltan tests D-Bus de integración y más soak de sesiones |
 | Android 15+ endurece displays virtuales | Conocido | Fijar API 34; imagen Google APIs para permitir `adb root` |
 | Imagen Play no redistribuible | Conocido | No empaquetar; descarga y aceptación por el usuario |
 | `FLAG_SECURE` / DRM / anticheat | Conocido | Documentar; no prometer compatibilidad |
 | GPU AMD con `-gpu host` | Por validar | Fallback `swiftshader_indirect`; medir |
-| Ventana negra al abrir una app | Abierto | Cerrar y reabrir; documentado en `docs/bugs.md`; siguiente: lock por package + wake/stay-awake + posible force-stop |
+| Ventana negra al abrir una app | Mitigado | Lock por package, runtime serializado y wake/stay-on; 5 launches concurrentes con un solo scrcpy. Queda soak largo |
 | Instaladores y actualizaciones | Pendiente Fase 2 | Diseño en `docs/actualizaciones.md`; repositorio público y GitHub Actions |
 | Micrófono del host | Parcial | `-allow-host-audio` + `QEMU_AUDIO_IN_DRV=alsa`; falta prueba audible |
 | Gamepad UHID | Parcial | Detector visual y UHID dentro de Android verificados con 8BitDo; falta prueba en un juego |
+| Carpeta compartida | Nuevo | Sync ADB con baseline tamaño+mtime y conflictos; no detecta cambios con misma firma |
+| Notificaciones | Nuevo | dumpsys + D-Bus; sin respuestas remotas ni cancelación de notificaciones sin tag |
+| USB host | Nuevo | `-usb-passthrough` + udev uaccess; falta prueba física con el emulador |
+| Multimonitor | Resuelto salvo GNOME | KWin, Hyprland, Sway y X11; GNOME Wayland no permite mover ventanas externas |

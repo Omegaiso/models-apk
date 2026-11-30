@@ -6,6 +6,46 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 
+/// Dispositivo USB del host que se pasa al emulador con `-usb-passthrough`.
+///
+/// `vendor_id` y `product_id` son hexadecimales sin `0x` (por ejemplo
+/// `2dc8`/`310a`). `bus`/`port` son opcionales y solo hacen falta cuando el
+/// mismo VID:PID aparece varias veces en el host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsbPassthrough {
+    pub vendor_id: String,
+    pub product_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl UsbPassthrough {
+    /// Argumento que entiende `emulator -usb-passthrough`.
+    pub fn emulator_arg(&self) -> String {
+        let mut value = format!(
+            "vendorid={},productid={}",
+            self.vendor_id.trim().trim_start_matches("0x"),
+            self.product_id.trim().trim_start_matches("0x")
+        );
+        if let Some(bus) = self.bus.as_deref().filter(|bus| !bus.trim().is_empty()) {
+            value.push_str(&format!(",hostbus={}", bus.trim()));
+        }
+        if let Some(port) = self.port.as_deref().filter(|port| !port.trim().is_empty()) {
+            value.push_str(&format!(",hostport={}", port.trim()));
+        }
+        value
+    }
+
+    /// Identificador corto `vid:pid` para la UI y la CLI.
+    pub fn id(&self) -> String {
+        format!("{}:{}", self.vendor_id, self.product_id)
+    }
+}
+
 /// Configuración de ApkStart.
 ///
 /// Se lee de `~/.config/apkstart/config.toml` y se puede sobreescribir con
@@ -32,6 +72,17 @@ pub struct Config {
     pub camera_front: String,
     pub host_audio_input: bool,
     pub gamepad_uhid: bool,
+    /// Carpeta compartida host <-> Android. Se sincroniza por ADB (no 9p).
+    pub shared_enabled: bool,
+    pub shared_dir: PathBuf,
+    /// Ruta de la carpeta dentro de Android, normalmente en /sdcard.
+    pub shared_guest_dir: String,
+    /// Tamaño máximo por archivo que se sincroniza; 0 = sin límite.
+    pub shared_max_mb: u64,
+    /// Reenviar notificaciones de apps Android al escritorio.
+    pub notifications_enabled: bool,
+    /// Dispositivos USB del host pasados al emulador al arrancar.
+    pub usb_passthrough: Vec<UsbPassthrough>,
     pub data_dir: PathBuf,
     pub state_dir: PathBuf,
     pub boot_timeout_secs: u64,
@@ -101,6 +152,12 @@ impl Default for Config {
             camera_front: "none".to_string(),
             host_audio_input: true,
             gamepad_uhid: true,
+            shared_enabled: true,
+            shared_dir: home.join("ApkStartShared"),
+            shared_guest_dir: "/sdcard/ApkStartShared".to_string(),
+            shared_max_mb: 256,
+            notifications_enabled: true,
+            usb_passthrough: Vec::new(),
             data_dir,
             state_dir,
             boot_timeout_secs: 180,
@@ -195,6 +252,9 @@ impl Config {
     pub fn ensure_dirs(&self) -> Result<()> {
         fs::create_dir_all(&self.data_dir)?;
         fs::create_dir_all(self.state_dir.join("sessions"))?;
+        if self.shared_enabled {
+            fs::create_dir_all(&self.shared_dir)?;
+        }
         Ok(())
     }
 
@@ -227,6 +287,63 @@ impl Config {
             "gamepad_uhid".into(),
             toml::Value::Boolean(self.gamepad_uhid),
         );
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let text = toml::to_string_pretty(&root)
+            .map_err(|error| crate::Error::Config(error.to_string()))?;
+        fs::write(path, text)?;
+        Ok(())
+    }
+
+    /// Guarda la configuración de la carpeta compartida sin perder otras claves.
+    pub fn save_shared_settings(&self) -> Result<()> {
+        self.save_values(&[
+            ("shared_enabled", toml::Value::Boolean(self.shared_enabled)),
+            (
+                "shared_dir",
+                toml::Value::String(self.shared_dir.to_string_lossy().into_owned()),
+            ),
+            (
+                "shared_guest_dir",
+                toml::Value::String(self.shared_guest_dir.clone()),
+            ),
+            (
+                "shared_max_mb",
+                toml::Value::Integer(self.shared_max_mb as i64),
+            ),
+        ])
+    }
+
+    /// Guarda el interruptor de notificaciones sin perder otras claves.
+    pub fn save_notification_settings(&self) -> Result<()> {
+        self.save_values(&[(
+            "notifications_enabled",
+            toml::Value::Boolean(self.notifications_enabled),
+        )])
+    }
+
+    /// Guarda la lista de dispositivos USB pasados al emulador.
+    pub fn save_usb_settings(&self) -> Result<()> {
+        let devices = toml::Value::try_from(&self.usb_passthrough)
+            .unwrap_or_else(|_| toml::Value::Array(Vec::new()));
+        self.save_values(&[("usb_passthrough", devices)])
+    }
+
+    fn save_values(&self, values: &[(&str, toml::Value)]) -> Result<()> {
+        let path = Self::config_path();
+        let mut root = if path.is_file() {
+            let text = fs::read_to_string(&path)?;
+            toml::from_str::<toml::Value>(&text).unwrap_or(toml::Value::Table(Default::default()))
+        } else {
+            toml::Value::Table(Default::default())
+        };
+        let table = root.as_table_mut().ok_or_else(|| {
+            crate::Error::Config("la configuración raíz debe ser una tabla".into())
+        })?;
+        for (key, value) in values {
+            table.insert((*key).to_string(), value.clone());
+        }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -278,6 +395,26 @@ impl Config {
         if let Ok(value) = env::var("APKSTART_GAMEPAD") {
             self.gamepad_uhid = truthy(&value);
         }
+        if let Ok(value) = env::var("APKSTART_SHARED") {
+            self.shared_enabled = truthy(&value);
+        }
+        if let Some(value) = env::var_os("APKSTART_SHARED_DIR") {
+            self.shared_dir = PathBuf::from(value);
+        }
+        if let Ok(value) = env::var("APKSTART_SHARED_GUEST_DIR") {
+            self.shared_guest_dir = value;
+        }
+        if let Some(value) = env::var_os("APKSTART_SHARED_MAX_MB")
+            .and_then(|v| v.to_str().and_then(|s| s.parse().ok()))
+        {
+            self.shared_max_mb = value;
+        }
+        if let Ok(value) = env::var("APKSTART_NOTIFICATIONS") {
+            self.notifications_enabled = truthy(&value);
+        }
+        if let Ok(value) = env::var("APKSTART_USB_PASSTHROUGH") {
+            self.usb_passthrough = parse_usb_list(&value);
+        }
         if let Some(value) = env::var_os("APKSTART_SCRCPY") {
             self.scrcpy_path = PathBuf::from(value);
         }
@@ -298,6 +435,7 @@ impl Config {
         self.adb_path = expand_path(&self.adb_path, &home);
         self.emulator_path = expand_path(&self.emulator_path, &home);
         self.scrcpy_path = expand_path(&self.scrcpy_path, &home);
+        self.shared_dir = expand_path(&self.shared_dir, &home);
         self.data_dir = expand_path(&self.data_dir, &home);
         self.state_dir = expand_path(&self.state_dir, &home);
         if let Some(server) = &self.scrcpy_server_path {
@@ -346,6 +484,28 @@ fn find_scrcpy_server() -> Option<PathBuf> {
     ]
     .into_iter()
     .find(|path| path.is_file())
+}
+
+/// Parsea `APKSTART_USB_PASSTHROUGH=2dc8:310a,045e:028e` en dispositivos.
+fn parse_usb_list(value: &str) -> Vec<UsbPassthrough> {
+    value
+        .split(',')
+        .filter_map(|item| {
+            let (vendor_id, product_id) = item.trim().split_once(':')?;
+            let vendor_id = vendor_id.trim().trim_start_matches("0x");
+            let product_id = product_id.trim().trim_start_matches("0x");
+            if vendor_id.is_empty() || product_id.is_empty() {
+                return None;
+            }
+            Some(UsbPassthrough {
+                vendor_id: vendor_id.to_ascii_lowercase(),
+                product_id: product_id.to_ascii_lowercase(),
+                bus: None,
+                port: None,
+                label: None,
+            })
+        })
+        .collect()
 }
 
 fn truthy(value: &str) -> bool {
@@ -410,6 +570,46 @@ mod tests {
         assert_eq!(config.camera_front, "none");
         assert!(config.host_audio_input);
         assert!(config.gamepad_uhid);
+        assert!(config.shared_enabled);
+        assert_eq!(config.shared_guest_dir, "/sdcard/ApkStartShared");
+        assert!(config.notifications_enabled);
+        assert!(config.usb_passthrough.is_empty());
+    }
+
+    #[test]
+    fn parses_usb_passthrough_entries() {
+        let config: Config = toml::from_str(
+            r#"
+            [[usb_passthrough]]
+            vendor_id = "2dc8"
+            product_id = "310a"
+            label = "8BitDo"
+
+            [[usb_passthrough]]
+            vendor_id = "045e"
+            product_id = "028e"
+            bus = "1"
+            port = "4.1"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.usb_passthrough.len(), 2);
+        assert_eq!(
+            config.usb_passthrough[0].emulator_arg(),
+            "vendorid=2dc8,productid=310a"
+        );
+        assert_eq!(
+            config.usb_passthrough[1].emulator_arg(),
+            "vendorid=045e,productid=028e,hostbus=1,hostport=4.1"
+        );
+    }
+
+    #[test]
+    fn parses_usb_list_from_env_format() {
+        let devices = parse_usb_list("0x2dc8:0x310a, 045e:028e, malformed");
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].id(), "2dc8:310a");
+        assert_eq!(devices[1].id(), "045e:028e");
     }
 
     #[test]
