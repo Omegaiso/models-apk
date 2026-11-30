@@ -108,6 +108,8 @@ ANDROID_ADB_SERVER_PORT=5038 adb devices
 systemctl --user status apkstartd.service
 busctl --user call org.apkstart.Manager1 /org/apkstart/Manager1 \
   org.apkstart.Manager1 GetVersion
+# KillMode=process: al reiniciar apkstartd, scrcpy sobrevive y se adopta.
+# El servicio limita daemon+emulador+scrcpy a 5G para proteger el escritorio.
 
 # Handler MIME de APK
 xdg-mime query default application/vnd.android.package-archive
@@ -193,6 +195,7 @@ instalador como root para lanzar apps: el wrapper baja privilegios.
 
 ```bash
 # Integración de usuario
+apkstart runtime stop 2>/dev/null || true
 systemctl --user disable --now apkstartd.service
 xdg-mime default '' application/vnd.android.package-archive 2>/dev/null || true
 

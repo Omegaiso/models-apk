@@ -28,7 +28,7 @@ flowchart TB
         UI["apkstart-settings<br/>GTK4 + libadwaita"]
         CLI["apkstart<br/>clap + tokio"]
         DM["apkstartd<br/>zbus · org.apkstart.Manager1"]
-        DB[("SQLite v2<br/>apps · window_state · settings")]
+        DB[("SQLite v3<br/>apps · window_state · sessions · settings")]
         FS["XDG data/state<br/>.desktop · iconos · logs"]
     end
 
@@ -118,26 +118,34 @@ sequenceDiagram
 - El parser es `apk-info` (Apache-2.0), no un AXML propio.
 - El `.desktop` usa `Categories=` freedesktop calculadas desde `android:appCategory`
   más heurísticas de package/label.
-- El icono se guarda en la carpeta hicolor según el tamaño del PNG. Si solo hay
-  adaptive icon vectorial, se genera un PNG de respaldo con la inicial.
+- El icono se guarda en la carpeta hicolor según el tamaño del PNG. Se elige la
+  variante de máxima densidad y se componen adaptive icons cuando foreground y
+  background son bitmaps; si el foreground es vectorial, se usa el PNG de respaldo
+  con la inicial.
+- La activity principal prefiere una activity declarada con MAIN+LAUNCHER; si el
+  launcher es un alias, se resuelve su `targetActivity`.
 - `binfmt_misc` permite `./app.apk`; el handler llama a `apkstart install --launch`
   **como el usuario**, nunca como root.
 
 ## 5. Lanzamiento de una app y display virtual
 
-1. `Manager::launch(package)` busca una sesión viva en
-   `Mutex<HashMap<String, ScrcpySession>>`.
-2. Antes de reutilizarla comprueba `/proc/<pid>/cmdline`: debe contener `scrcpy`
-   y el serial `emulator-5556`. Si el proceso murió, elimina la entrada.
-3. Si no hay sesión, crea `ScrcpyOptions` con:
+1. `Manager::launch(package)` toma un **lock por package** y busca una sesión
+   viva en `Mutex<HashMap<String, ScrcpySession>>`.
+2. Antes de reutilizarla comprueba `/proc/<pid>/cmdline`: debe contener `scrcpy`,
+   el serial `emulator-5556` y `--start-app=<package>`. Si el proceso murió,
+   elimina la entrada.
+3. Si no hay sesión, serializa el arranque del runtime con `operation` y crea
+   `ScrcpyOptions` con:
    - display `552x984/215` (411 dp, ancho de Pixel 6);
    - `--flex-display` para que el display siga el tamaño de la ventana;
    - `--start-app=<package>`, `--display-ime-policy=local`, `--keep-active`,
      `--no-vd-system-decorations`, 60 fps y 8 Mbps;
    - `SDL_APP_ID=io.github.apkstart.<package>`.
 4. scrcpy crea un display virtual nuevo, arranca la app en él y abre una ventana
-   SDL3/Wayland.
-5. `Manager` guarda el `Child` de scrcpy y devuelve su PID.
+   SDL3/Wayland. `window.rs` mueve la ventana al monitor activo y la enfoca en
+   KDE Wayland mediante un script KWin efímero.
+5. `Manager` guarda el `Child` de scrcpy, persiste `sessions` (v3) y devuelve su
+   PID. Al reiniciar el daemon, `recover_sessions()` adopta los PIDs vivos.
 
 ### Densidad
 
@@ -165,7 +173,7 @@ las apps compartirían la clase `scrcpy`.
 | Audio de salida | scrcpy captura el audio del guest (`--audio-source=output`) y lo reproduce en el host. | Funciona; la UI muestra el servidor de audio detectado. |
 | Micrófono | Emulador con `-allow-host-audio` + `hw.audioInput=yes`. Se fuerza `QEMU_AUDIO_IN_DRV=alsa` si el usuario no define otro backend, porque el driver `pa` del emulador falla en hosts PipeWire. | Configurable (`host_audio_input`); falta prueba audible formal. |
 | Cámara | Emulador `-camera-back/-camera-front` con `emulated`, `none` o `webcamN`; la lista sale de `emulator -webcam-list`. | Verificada con la webcam del host en la app Camera. |
-| Gamepad | scrcpy `--gamepad=uhid` (Android 12+); `--gamepad=disabled` si se apaga. | Configurable (`gamepad_uhid`); sin mando físico en el host de desarrollo. |
+| Gamepad | scrcpy `--gamepad=uhid` (Android 12+); `--gamepad=disabled` si se apaga. | Configurable (`gamepad_uhid`); UHID verificado con 8BitDo dentro de Android. |
 | Portapapeles | Sincronización de scrcpy (texto/URL). | Activo. |
 | USB | — | Fuera del MVP. |
 
@@ -245,21 +253,19 @@ El servicio de systemd es de usuario (`apkstartd.service`) y entra en
 | `~/.local/state/apkstart/emulator.log` | Log del emulador. |
 | `~/.local/state/apkstart/sessions/<package>.log` | Log de scrcpy por app. |
 
-Esquema SQLite actual: `PRAGMA user_version = 2` con tablas `apps`,
-`window_state` y `settings`. La tabla `sessions` (v3) para persistir sesiones
-scrcpy y adoptarlas tras reiniciar el daemon **aún no existe**.
+Esquema SQLite actual: `PRAGMA user_version = 3` con tablas `apps`,
+`window_state`, `sessions` y `settings`. `sessions` guarda package, PID, serial,
+título, log y timestamp para adoptar scrcpy tras reiniciar el daemon.
 
 ## 9. Concurrencia
 
 - `Manager.operation: tokio::sync::Mutex<()>` serializa `StartRuntime`,
-  `StopRuntime`, `Install` y `Sync` (operaciones largas).
-- `Manager.sessions: tokio::sync::Mutex<HashMap<...>>` protege el mapa de
-  sesiones.
-- `launch` **no** toma `operation`; comprueba el mapa, suelta el lock y luego
-  lanza scrcpy. Esto deja una ventana de carrera: dos llamadas simultáneas al
-  mismo package pueden crear dos procesos scrcpy. Es una causa plausible del bug
-  de “ventana negra” descrito en [bugs.md](bugs.md); la corrección pendiente es
-  mantener un lock por package durante todo el spawn o insertar un placeholder.
+  `StopRuntime`, `Install`, `Sync` y el arranque del runtime desde `launch`.
+- `Manager.package_locks` mantiene un `tokio::sync::Mutex` por package durante
+  comprobación + spawn + inserción; elimina la carrera que abría dos scrcpy.
+- `Manager.sessions` protege el mapa de sesiones; `sessions` en SQLite permite
+  adoptar PIDs tras reiniciar el daemon. El servicio usa `KillMode=process` para
+  que scrcpy sobreviva al reinicio de `apkstartd`.
 - `apkstart-app` usa locks de install/sync propios para que CLI y daemon no
   dupliquen trabajo.
 
@@ -268,8 +274,12 @@ scrcpy y adoptarlas tras reiniciar el daemon **aún no existe**.
 - **scrcpy es el visor del MVP.** Un visor propio (`apkstart-viewer`) queda para
   Fase 3; permitiría persistir tamaño/posición y controlar el foco.
 - **Un solo emulador y un solo AVD.** No hay aislamiento por app ni multi-tenant.
-- **Sin adopción de sesiones tras reiniciar el daemon.** Si `apkstartd` muere,
-  los scrcpy hijos siguen vivos pero el daemon los pierde.
+- **Adopción de sesiones:** funciona en el mismo host y serial; si el daemon se
+  reinicia con `KillMode=process`, scrcpy sobrevive y se adopta. Si se apaga el
+  emulador o cambia el puerto ADB, las sesiones se descartan.
+- **Persistencia de tamaño/posición:** `window_state` existe, pero scrcpy 5.0.1
+  no acepta `--window-width/height` junto a `--flex-display`; el visor propio de
+  Fase 3 deberá aplicarlo. En KDE Wayland, `window.rs` solo recentra y enfoca.
 - **GPU global, no por proceso.** El kernel no atribuye uso de GPU a un PID; la
   UI muestra el agregado de sysfs.
 - **NAT de slirp.** LAN, mDNS y Chromecast no son transparentes; proxy/DNS/puertos

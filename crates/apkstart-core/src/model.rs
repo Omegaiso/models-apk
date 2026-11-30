@@ -51,6 +51,33 @@ impl WindowState {
     }
 }
 
+/// Sesión scrcpy persistida en SQLite (tabla `sessions`, v3).
+///
+/// Permite que el daemon, al arrancar, adopte las ventanas scrcpy que quedaron
+/// vivas de una ejecución anterior en vez de lanzar una duplicada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub package: String,
+    pub pid: u32,
+    pub serial: String,
+    pub title: Option<String>,
+    pub log_path: Option<PathBuf>,
+    pub started_at: i64,
+}
+
+impl SessionRecord {
+    pub fn new(package: impl Into<String>, pid: u32, serial: impl Into<String>) -> Self {
+        Self {
+            package: package.into(),
+            pid,
+            serial: serial.into(),
+            title: None,
+            log_path: None,
+            started_at: now_unix(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeState {
     Stopped,

@@ -9,6 +9,7 @@ description = "Motor Android Emulator, ADB y sesiones scrcpy"
 
 [dependencies]
 apkstart-core.workspace = true
+libc.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

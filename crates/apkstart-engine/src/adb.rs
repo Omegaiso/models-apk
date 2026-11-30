@@ -237,6 +237,27 @@ impl Adb {
             )))
         }
     }
+
+    /// Despierta la pantalla y evita que Android entre en doze mientras hay
+    /// sesiones abiertas. Best-effort: nunca falla el llamador.
+    pub async fn keep_awake(&self) {
+        let commands: [&[&str]; 3] = [
+            &["input", "keyevent", "KEYCODE_WAKEUP"],
+            &["svc", "power", "stayon", "true"],
+            &[
+                "settings",
+                "put",
+                "system",
+                "screen_off_timeout",
+                "2147483647",
+            ],
+        ];
+        for args in commands {
+            if let Err(error) = self.shell(args).await {
+                tracing::debug!(%error, "comando anti-doze falló (best-effort)");
+            }
+        }
+    }
 }
 
 fn parse_devices(output: &str) -> Vec<AdbDevice> {

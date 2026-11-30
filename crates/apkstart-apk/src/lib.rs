@@ -56,22 +56,32 @@ pub fn read_resource(path: &Path, resource: &str) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-/// Extrae el icono de lanzador, resolviendo también adaptive icons XML.
+/// Extrae el icono de lanzador: elige la variante de mayor densidad y compone
+/// adaptive icons (PNG) cuando foreground y background son bitmaps.
 pub fn read_icon(path: &Path, info: &ApkInfo) -> Result<Option<Vec<u8>>, Error> {
     let Some(resource) = info.icon_resource.as_deref() else {
         return Ok(None);
     };
     let apk = Apk::new(path).map_err(|error| Error::InvalidApk(error.to_string()))?;
+    let names = collect_names(&apk);
     let (bytes, _) = apk
         .read(resource)
         .map_err(|error| Error::InvalidApk(format!("no se pudo leer {resource}: {error}")))?;
+
     if is_image(&bytes) {
+        if let Some(best) = best_density_variant(&names, file_stem(resource))
+            && let Ok((candidate, _)) = apk.read(best)
+        {
+            return Ok(Some(candidate));
+        }
         return Ok(Some(bytes));
     }
 
     if !resource.ends_with(".xml") {
         return Ok(None);
     }
+
+    // Adaptive icon: resuelve foreground/background y compone si son bitmaps.
     let (arsc_bytes, _) = apk
         .read("resources.arsc")
         .map_err(|error| Error::InvalidApk(format!("no se pudo leer resources.arsc: {error}")))?;
@@ -82,26 +92,441 @@ pub fn read_icon(path: &Path, info: &ApkInfo) -> Result<Option<Vec<u8>>, Error> 
     let axml = apk_info::AXML::new(&mut xml_slice, Some(&arsc))
         .map_err(|error| Error::InvalidApk(format!("adaptive icon inválido: {error:?}")))?;
 
-    for tag in ["foreground", "background"] {
-        let Some(resolved) = axml.get_attribute_value(tag, "drawable", Some(&arsc)) else {
-            continue;
-        };
-        if resolved.starts_with('#') || resolved.starts_with('@') {
-            continue;
+    let foreground = resolve_drawable(&apk, &axml, &arsc, &names, "foreground")?;
+    let background = resolve_drawable(&apk, &axml, &arsc, &names, "background")?;
+    let background_color = background_color(&axml, &arsc);
+    let has_background = axml
+        .get_attribute_value("background", "drawable", Some(&arsc))
+        .is_some();
+
+    // Sin foreground bitmap (vector o ausente) no inventamos render vectorial.
+    let Some(foreground) = foreground else {
+        return Ok(None);
+    };
+    if !is_png(&foreground) {
+        // Solo componemos PNG (crate `png`); devuelve el bitmap tal cual.
+        return Ok(Some(foreground));
+    }
+
+    match background {
+        Some(background) if is_png(&background) => {
+            Ok(compose_adaptive(&foreground, Some(&background), None))
         }
-        if let Ok((candidate, _)) = apk.read(&resolved)
-            && is_image(&candidate)
-        {
-            return Ok(Some(candidate));
+        _ if background_color.is_some() => {
+            Ok(compose_adaptive(&foreground, None, background_color))
+        }
+        _ if has_background => {
+            // Fondo presente pero no resuelto a bitmap/color: blanco.
+            Ok(compose_adaptive(
+                &foreground,
+                None,
+                Some([255, 255, 255, 255]),
+            ))
+        }
+        _ => Ok(Some(foreground)),
+    }
+}
+
+fn collect_names(apk: &Apk) -> Vec<String> {
+    apk.namelist().map(|name| name.to_string()).collect()
+}
+
+fn file_stem(path: &str) -> &str {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    file.split('.').next().unwrap_or(file)
+}
+
+/// Rank de densidad de un path de recurso; mayor es mejor. Sin calificador = 0.
+fn density_rank(path: &str) -> u32 {
+    let Some(dir) = path.rsplit_once('/').map(|(dir, _)| dir) else {
+        return 0;
+    };
+    for (qualifier, rank) in [
+        ("xxxhdpi", 640),
+        ("xxhdpi", 480),
+        ("xhdpi", 320),
+        ("hdpi", 240),
+        ("mdpi", 160),
+        ("ldpi", 120),
+    ] {
+        if dir.split('-').any(|part| part == qualifier) {
+            return rank;
         }
     }
-    Ok(None)
+    0
+}
+
+fn is_image_variant(name: &str, stem: &str) -> bool {
+    let Some((dir, file)) = name.rsplit_once('/') else {
+        return false;
+    };
+    let Some(base_dir) = dir.strip_prefix("res/") else {
+        return false;
+    };
+    if base_dir != "mipmap"
+        && !base_dir.starts_with("mipmap-")
+        && base_dir != "drawable"
+        && !base_dir.starts_with("drawable-")
+    {
+        return false;
+    }
+    matches!(
+        file.strip_prefix(stem),
+        Some(rest) if matches!(rest, ".png" | ".webp" | ".jpg" | ".jpeg")
+    )
+}
+
+fn best_density_variant<'a>(names: &'a [String], stem: &str) -> Option<&'a str> {
+    let mut best: Option<(&'a str, u32)> = None;
+    for name in names {
+        if !is_image_variant(name, stem) {
+            continue;
+        }
+        let rank = density_rank(name);
+        if best.is_none_or(|(_, best_rank)| rank > best_rank) {
+            best = Some((name, rank));
+        }
+    }
+    best.map(|(name, _)| name)
+}
+
+fn resolve_drawable(
+    apk: &Apk,
+    axml: &apk_info::AXML,
+    arsc: &apk_info::ARSC,
+    names: &[String],
+    tag: &str,
+) -> Result<Option<Vec<u8>>, Error> {
+    let Some(resolved) = axml.get_attribute_value(tag, "drawable", Some(arsc)) else {
+        return Ok(None);
+    };
+    if resolved.starts_with('#') || resolved.starts_with('@') {
+        // Color literal o referencia sin resolver: no es un bitmap.
+        return Ok(None);
+    }
+    let stem = file_stem(&resolved).to_string();
+    let path = best_density_variant(names, &stem)
+        .map(str::to_string)
+        .unwrap_or(resolved);
+    match apk.read(&path) {
+        Ok((candidate, _)) if is_image(&candidate) => Ok(Some(candidate)),
+        Ok(_) => Ok(None),
+        Err(error) => Err(Error::InvalidApk(format!(
+            "no se pudo leer {path}: {error}"
+        ))),
+    }
+}
+
+fn background_color(axml: &apk_info::AXML, arsc: &apk_info::ARSC) -> Option<[u8; 4]> {
+    let value = axml.get_attribute_value("background", "drawable", Some(arsc))?;
+    parse_color(&value)
+}
+
+/// Parsea `#RGB`, `#ARGB`, `#RRGGBB` o `#AARRGGBB` a RGBA.
+fn parse_color(value: &str) -> Option<[u8; 4]> {
+    let hex = value.strip_prefix('#')?.trim();
+    let components: Vec<u8> = match hex.len() {
+        3 | 4 => hex
+            .chars()
+            .map(|c| c.to_digit(16).map(|d| (d * 17) as u8))
+            .collect::<Option<Vec<u8>>>()?,
+        6 | 8 => hex
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                std::str::from_utf8(pair)
+                    .ok()
+                    .and_then(|s| u8::from_str_radix(s, 16).ok())
+            })
+            .collect::<Option<Vec<u8>>>()?,
+        _ => return None,
+    };
+    match components.as_slice() {
+        [r, g, b] => Some([*r, *g, *b, 255]),
+        [a, r, g, b] => Some([*r, *g, *b, *a]),
+        _ => None,
+    }
+}
+
+fn is_png(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
 }
 
 fn is_image(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+    is_png(bytes)
         || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(&b"WEBP"[..]))
         || bytes.starts_with(b"\xff\xd8\xff")
+}
+
+struct RgbaImage {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+fn decode_png_rgba(bytes: &[u8]) -> Option<RgbaImage> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    let data = &buffer[..info.buffer_size()];
+    let width = info.width;
+    let height = info.height;
+    let pixels = match info.color_type {
+        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgb => {
+            let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+            for chunk in data.as_chunks::<3>().0 {
+                rgba.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+            }
+            rgba
+        }
+        png::ColorType::Grayscale => {
+            let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+            for &gray in data {
+                rgba.extend_from_slice(&[gray, gray, gray, 255]);
+            }
+            rgba
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+            for chunk in data.as_chunks::<2>().0 {
+                rgba.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
+            }
+            rgba
+        }
+        _ => return None,
+    };
+    Some(RgbaImage {
+        width,
+        height,
+        pixels,
+    })
+}
+
+fn encode_png_rgba(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
+    let mut output = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut output, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(pixels).ok()?;
+    }
+    Some(output)
+}
+
+/// Compone un adaptive icon 512×512: fondo (bitmap o color) y foreground encima.
+fn compose_adaptive(
+    foreground: &[u8],
+    background: Option<&[u8]>,
+    background_color: Option<[u8; 4]>,
+) -> Option<Vec<u8>> {
+    const SIZE: u32 = 512;
+    let foreground = decode_png_rgba(foreground)?;
+    let background = match background {
+        Some(bytes) => Some(decode_png_rgba(bytes)?),
+        None => None,
+    };
+    let mut canvas = vec![0u8; (SIZE * SIZE * 4) as usize];
+    match (background.as_ref(), background_color) {
+        (Some(background), _) => blit_scaled(&mut canvas, SIZE, background),
+        (None, Some(color)) => fill(&mut canvas, color),
+        (None, None) => fill(&mut canvas, [255, 255, 255, 255]),
+    }
+    overlay_scaled(&mut canvas, SIZE, &foreground);
+    encode_png_rgba(SIZE, SIZE, &canvas)
+}
+
+fn fill(canvas: &mut [u8], color: [u8; 4]) {
+    for pixel in canvas.as_chunks_mut::<4>().0 {
+        pixel.copy_from_slice(&color);
+    }
+}
+
+/// Escala (nearest) el bitmap al lienzo y sobreescribe (fondo).
+fn blit_scaled(canvas: &mut [u8], size: u32, image: &RgbaImage) {
+    for y in 0..size {
+        let src_y = ((y as u64 * image.height as u64) / size as u64) as usize;
+        for x in 0..size {
+            let src_x = ((x as u64 * image.width as u64) / size as u64) as usize;
+            let src = (src_y * image.width as usize + src_x) * 4;
+            let dst = ((y * size + x) * 4) as usize;
+            canvas[dst..dst + 4].copy_from_slice(&image.pixels[src..src + 4]);
+        }
+    }
+}
+
+/// Escala (nearest) el bitmap y lo mezcla encima (alpha, source-over).
+fn overlay_scaled(canvas: &mut [u8], size: u32, image: &RgbaImage) {
+    for y in 0..size {
+        let src_y = ((y as u64 * image.height as u64) / size as u64) as usize;
+        for x in 0..size {
+            let src_x = ((x as u64 * image.width as u64) / size as u64) as usize;
+            let src = (src_y * image.width as usize + src_x) * 4;
+            let dst = ((y * size + x) * 4) as usize;
+            blend_over(&mut canvas[dst..dst + 4], &image.pixels[src..src + 4]);
+        }
+    }
+}
+
+fn blend_over(dst: &mut [u8], src: &[u8]) {
+    let src_a = src[3] as u32;
+    let dst_a = dst[3] as u32;
+    if src_a == 0 {
+        return;
+    }
+    if src_a == 255 || dst_a == 0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let out_a = src_a + dst_a * (255 - src_a) / 255;
+    for channel in 0..3 {
+        let sc = src[channel] as u32;
+        let dc = dst[channel] as u32;
+        let out = (sc * src_a + dc * dst_a * (255 - src_a) / 255) / out_a;
+        dst[channel] = out as u8;
+    }
+    dst[3] = out_a as u8;
+}
+
+/// Vista plana de una activity declarada, lista para seleccionar la principal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityView {
+    pub name: String,
+    pub enabled: bool,
+    pub exported: bool,
+    pub main_launcher: bool,
+}
+
+/// Vista plana de un `<activity-alias>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasView {
+    pub name: String,
+    pub target_activity: String,
+    pub enabled: bool,
+    pub exported: bool,
+    pub main_launcher: bool,
+}
+
+/// Elige la activity principal: prefiere una activity declarada, enabled y
+/// exported, con MAIN+LAUNCHER; si solo hay alias usa su `target_activity`
+/// cuando está declarada y si no el propio alias.
+pub fn select_main_activity(
+    package: &str,
+    main_names: &[String],
+    activities: &[ActivityView],
+    aliases: &[AliasView],
+) -> Option<String> {
+    let main = main_names
+        .iter()
+        .map(|name| normalize_name(package, name))
+        .collect::<BTreeSet<_>>();
+
+    for activity in activities {
+        if activity.enabled
+            && activity.exported
+            && activity.main_launcher
+            && main.contains(&normalize_name(package, &activity.name))
+        {
+            return Some(activity.name.clone());
+        }
+    }
+
+    for alias in aliases {
+        if alias.enabled
+            && alias.exported
+            && alias.main_launcher
+            && main.contains(&normalize_name(package, &alias.name))
+        {
+            if let Some(name) = declared_activity_name(package, &alias.target_activity, activities)
+            {
+                return Some(name);
+            }
+            return Some(alias.name.clone());
+        }
+    }
+
+    // Fallback: si el manifiesto declara un launcher con datos incompletos,
+    // devolvemos el target declarado o el propio nombre.
+    for name in main_names {
+        let normalized = normalize_name(package, name);
+        if let Some(activity) = activities
+            .iter()
+            .find(|activity| normalize_name(package, &activity.name) == normalized)
+        {
+            return Some(activity.name.clone());
+        }
+        if let Some(alias) = aliases
+            .iter()
+            .find(|alias| normalize_name(package, &alias.name) == normalized)
+        {
+            if let Some(name) = declared_activity_name(package, &alias.target_activity, activities)
+            {
+                return Some(name);
+            }
+            return Some(alias.name.clone());
+        }
+    }
+    None
+}
+
+fn declared_activity_name(
+    package: &str,
+    target: &str,
+    activities: &[ActivityView],
+) -> Option<String> {
+    let target = normalize_name(package, target);
+    activities
+        .iter()
+        .find(|activity| normalize_name(package, &activity.name) == target)
+        .map(|activity| activity.name.clone())
+}
+
+fn normalize_name(package: &str, name: &str) -> String {
+    if let Some(rest) = name.strip_prefix('.') {
+        format!("{package}.{rest}")
+    } else if name.contains('.') || name.contains('/') {
+        name.to_string()
+    } else {
+        format!("{package}.{name}")
+    }
+}
+
+fn not_disabled(value: Option<&str>) -> bool {
+    value != Some("false")
+}
+
+fn is_main_launcher(intent_filters: &[apk_info::models::IntentFilter]) -> bool {
+    intent_filters.iter().any(|filter| {
+        filter.actions.contains(&"android.intent.action.MAIN")
+            && filter.categories.iter().any(|category| {
+                *category == "android.intent.category.LAUNCHER"
+                    || *category == "android.intent.category.INFO"
+            })
+    })
+}
+
+fn activity_view(activity: &apk_info::models::Activity) -> ActivityView {
+    ActivityView {
+        name: activity.name.unwrap_or_default().to_string(),
+        enabled: not_disabled(activity.enabled),
+        exported: not_disabled(activity.exported),
+        main_launcher: is_main_launcher(&activity.intent_filters),
+    }
+}
+
+fn alias_view(alias: &apk_info::models::ActivityAlias) -> AliasView {
+    AliasView {
+        name: alias.name.unwrap_or_default().to_string(),
+        target_activity: alias.target_activity.unwrap_or_default().to_string(),
+        enabled: not_disabled(alias.enabled),
+        exported: not_disabled(alias.exported),
+        main_launcher: is_main_launcher(&alias.intent_filters),
+    }
 }
 
 pub fn read_apk(path: &Path) -> Result<ApkInfo, Error> {
@@ -116,7 +541,19 @@ pub fn read_apk(path: &Path) -> Result<ApkInfo, Error> {
         .get_version_code()
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(0);
-    let main_activity = apk.get_main_activity().map(str::to_string);
+    let main_names = apk
+        .get_main_activities()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let activities = apk
+        .get_activities()
+        .map(|activity| activity_view(&activity))
+        .collect::<Vec<_>>();
+    let aliases = apk
+        .get_activity_aliases()
+        .map(|alias| alias_view(&alias))
+        .collect::<Vec<_>>();
+    let main_activity = select_main_activity(&package, &main_names, &activities, &aliases);
     let icon_resource = apk.get_application_icon();
     let min_sdk = apk
         .get_min_sdk_version()
@@ -360,6 +797,200 @@ fn tokenize(value: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn activity(name: &str, enabled: bool, exported: bool, main_launcher: bool) -> ActivityView {
+        ActivityView {
+            name: name.to_string(),
+            enabled,
+            exported,
+            main_launcher,
+        }
+    }
+
+    fn alias(
+        name: &str,
+        target: &str,
+        enabled: bool,
+        exported: bool,
+        main_launcher: bool,
+    ) -> AliasView {
+        AliasView {
+            name: name.to_string(),
+            target_activity: target.to_string(),
+            enabled,
+            exported,
+            main_launcher,
+        }
+    }
+
+    fn solid_png(rgba: [u8; 4]) -> Vec<u8> {
+        // PNG RGBA de 2×2 con un único color.
+        let pixels = rgba.repeat(4);
+        encode_png_rgba(2, 2, &pixels).unwrap()
+    }
+
+    #[test]
+    fn ranks_density_qualifiers() {
+        assert_eq!(density_rank("res/mipmap-xxxhdpi/ic_launcher.png"), 640);
+        assert_eq!(density_rank("res/mipmap-xxhdpi-v4/ic_launcher.png"), 480);
+        assert_eq!(density_rank("res/drawable-hdpi/foo.png"), 240);
+        assert_eq!(density_rank("res/drawable/foo.png"), 0);
+        assert_eq!(density_rank("res/mipmap-nodpi/foo.png"), 0);
+        assert_eq!(density_rank("assets/foo.png"), 0);
+    }
+
+    #[test]
+    fn picks_highest_density_variant() {
+        let names = vec![
+            "res/mipmap-mdpi/ic_launcher.png".to_string(),
+            "res/mipmap-xxxhdpi/ic_launcher.png".to_string(),
+            "res/mipmap-hdpi/ic_launcher.png".to_string(),
+            "res/mipmap-xxhdpi/ic_launcher_round.png".to_string(), // otro stem
+            "AndroidManifest.xml".to_string(),
+        ];
+        assert_eq!(
+            best_density_variant(&names, "ic_launcher"),
+            Some("res/mipmap-xxxhdpi/ic_launcher.png")
+        );
+        assert_eq!(
+            best_density_variant(&names, "ic_launcher_round"),
+            Some("res/mipmap-xxhdpi/ic_launcher_round.png")
+        );
+        assert_eq!(best_density_variant(&names, "no_existe"), None);
+    }
+
+    #[test]
+    fn parses_colors() {
+        assert_eq!(parse_color("#ff0000"), Some([255, 0, 0, 255]));
+        assert_eq!(parse_color("#f00"), Some([255, 0, 0, 255]));
+        assert_eq!(parse_color("#aabbccdd"), Some([0xbb, 0xcc, 0xdd, 0xaa]));
+        assert_eq!(parse_color("#abcd"), Some([0xbb, 0xcc, 0xdd, 0xaa]));
+        assert_eq!(parse_color("blanco"), None);
+        assert_eq!(parse_color("#12"), None);
+    }
+
+    #[test]
+    fn composes_foreground_over_background() {
+        let composed = compose_adaptive(
+            &solid_png([0, 0, 255, 255]),
+            Some(&solid_png([255, 0, 0, 255])),
+            None,
+        )
+        .unwrap();
+        let decoded = decode_png_rgba(&composed).unwrap();
+        assert_eq!((decoded.width, decoded.height), (512, 512));
+        // foreground opaco cubre el fondo.
+        assert_eq!(&decoded.pixels[0..4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn transparent_foreground_shows_background() {
+        let composed = compose_adaptive(
+            &solid_png([0, 0, 0, 0]),
+            Some(&solid_png([255, 0, 0, 255])),
+            None,
+        )
+        .unwrap();
+        let decoded = decode_png_rgba(&composed).unwrap();
+        assert_eq!(&decoded.pixels[0..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn background_color_fills_canvas() {
+        let composed =
+            compose_adaptive(&solid_png([0, 0, 0, 0]), None, Some([0, 255, 0, 255])).unwrap();
+        let decoded = decode_png_rgba(&composed).unwrap();
+        assert_eq!(&decoded.pixels[0..4], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn blends_alpha_source_over() {
+        let mut dst = [255u8, 0, 0, 255];
+        blend_over(&mut dst, &[0, 0, 255, 128]);
+        assert_eq!(dst, [127, 0, 128, 255]);
+    }
+
+    #[test]
+    fn prefers_direct_activity_over_alias() {
+        let main = vec!["com.foo.MainActivity".to_string()];
+        let activities = vec![activity("com.foo.MainActivity", true, true, true)];
+        let aliases = vec![alias(
+            "com.foo.IconActivity",
+            "com.foo.MainActivity",
+            true,
+            true,
+            true,
+        )];
+        assert_eq!(
+            select_main_activity("com.foo", &main, &activities, &aliases),
+            Some("com.foo.MainActivity".to_string())
+        );
+    }
+
+    #[test]
+    fn alias_resolves_to_declared_target() {
+        let main = vec!["com.foo.IconActivity".to_string()];
+        let activities = vec![activity("com.foo.MainActivity", true, true, true)];
+        let aliases = vec![alias(
+            "com.foo.IconActivity",
+            "com.foo.MainActivity",
+            true,
+            true,
+            true,
+        )];
+        assert_eq!(
+            select_main_activity("com.foo", &main, &activities, &aliases),
+            Some("com.foo.MainActivity".to_string())
+        );
+    }
+
+    #[test]
+    fn alias_without_declared_target_returns_alias() {
+        let main = vec!["com.foo.IconActivity".to_string()];
+        let activities: Vec<ActivityView> = vec![];
+        let aliases = vec![alias("com.foo.IconActivity", ".Missing", true, true, true)];
+        assert_eq!(
+            select_main_activity("com.foo", &main, &activities, &aliases),
+            Some("com.foo.IconActivity".to_string())
+        );
+    }
+
+    #[test]
+    fn disabled_activity_is_skipped() {
+        let main = vec![
+            "com.foo.Disabled".to_string(),
+            "com.foo.MainActivity".to_string(),
+        ];
+        let activities = vec![
+            activity("com.foo.Disabled", false, true, true),
+            activity("com.foo.MainActivity", true, true, true),
+        ];
+        assert_eq!(
+            select_main_activity("com.foo", &main, &activities, &[]),
+            Some("com.foo.MainActivity".to_string())
+        );
+    }
+
+    #[test]
+    fn no_main_activity_returns_none() {
+        let main: Vec<String> = vec![];
+        let activities = vec![activity("com.foo.NotLauncher", true, true, false)];
+        assert_eq!(
+            select_main_activity("com.foo", &main, &activities, &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn normalizes_relative_component_names() {
+        assert_eq!(normalize_name("com.foo", ".Main"), "com.foo.Main");
+        assert_eq!(normalize_name("com.foo", "Main"), "com.foo.Main");
+        assert_eq!(normalize_name("com.foo", "com.foo.Main"), "com.foo.Main");
+        assert_eq!(
+            normalize_name("com.foo", "com.other.Main"),
+            "com.other.Main"
+        );
+    }
+
     #[test]
     fn extracts_abi_from_native_library_path() {
         assert_eq!(
@@ -460,10 +1091,21 @@ mod tests {
         let info = read_apk(&path).expect("F-Droid debería parsearse");
         assert_eq!(info.package, "org.fdroid.fdroid");
         assert_eq!(info.label, "F-Droid");
-        assert!(info.main_activity.is_some());
+        assert_eq!(
+            info.main_activity.as_deref(),
+            Some("org.fdroid.MainActivity"),
+            "debe preferir la activity principal, no el alias IconActivity"
+        );
         assert!(info.main_component().is_some());
         assert!(info.version_code > 0);
         assert_eq!(info.categories, vec!["System".to_string()]);
+        println!(
+            "main_activity={:?} icon_resource={:?}",
+            info.main_activity, info.icon_resource
+        );
+        let icon = read_icon(&path, &info).expect("el icono de F-Droid debería extraerse");
+        assert!(icon.is_some(), "F-Droid debería tener icono");
+        println!("icon_bytes={}", icon.map(|bytes| bytes.len()).unwrap_or(0));
     }
 }
 

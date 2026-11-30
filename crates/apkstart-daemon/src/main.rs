@@ -24,6 +24,10 @@ async fn main() {
 async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config = Config::load()?;
     let manager = Arc::new(Manager::new(config));
+
+    // Adopta las sesiones scrcpy que sobrevivieron a una ejecución anterior.
+    manager.recover_sessions().await;
+
     let daemon = Daemon::new(Arc::clone(&manager));
 
     let sync_manager = Arc::clone(&manager);

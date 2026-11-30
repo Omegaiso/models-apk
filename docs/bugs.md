@@ -1,6 +1,6 @@
 # Bugs, limitaciones y riesgos
 
-Última actualización: **2026-11-27**.
+Última actualización: **2026-11-30**.
 
 Estados:
 
@@ -20,9 +20,11 @@ quedarse completamente negra. Cerrar la ventana por completo y volver a abrirla
 suele resolverlo. El proceso scrcpy puede seguir vivo mientras la ventana está
 negra, por lo que el daemon la considera una sesión válida y no la relanza.
 
-**Estado.** **Abierto.** Reportado por el usuario durante las pruebas de captura
-del 2026-11-27. No se ha reproducido de forma determinista; en la última prueba
-de ciclo cerrar/abrir la ventana renderizó correctamente.
+**Estado.** **Parcial (mitigado).** Se serializó `launch` por package, se añadió
+wake/stay-on al arrancar el runtime y se verificaron **5 lanzamientos concurrentes
+de F-Droid**: un solo scrcpy, un solo PID y una sola sesión. La ventana renderizó
+y recibió foco. Queda un soak largo y evaluar `force-stop`/primer frame para
+cerrar el caso de display reutilizado.
 
 **Causas plausibles.**
 
@@ -121,19 +123,43 @@ el PID muerto y el siguiente `launch` crea un display nuevo.
 - **Causa:** al activar `gtk_v4_10`, GTK marca la API antigua como deprecada.
 - **Fix:** la UI usa `GtkFileDialog` con `gio::ListStore` de filtros.
 
+### Sesiones scrcpy perdidas al reiniciar el daemon
+
+- **Causa:** el mapa de sesiones era solo memoria; systemd mataba el cgroup completo al reiniciar.
+- **Fix:** tabla `sessions` v3, persistencia al lanzar, `KillMode=process` en `apkstartd.service` y `Manager::recover_sessions()` que adopta PIDs vivos validando package/serial.
+- **Verificado:** reinicio de `apkstartd` con F-Droid abierto; el nuevo daemon adoptó el PID y `launch` siguió devolviendo el mismo scrcpy.
+
+### Carrera de lanzamiento y ventana negra
+
+- **Causa:** dos `launch` del mismo package podían comprobar el mapa, soltar el lock y lanzar dos scrcpy.
+- **Fix:** lock por package durante comprobación + `ensure_running` + spawn + inserción; `operation` serializa el arranque del runtime; wake/stay-on por ADB.
+- **Verificado:** cinco `launch` concurrentes de F-Droid devolvieron el mismo PID y dejaron un solo proceso/sesión.
+
+### Activity `IconActivity` en F-Droid
+
+- **Causa:** `apk-info::get_main_activity()` devuelve el primer launcher/alias, no la activity declarada.
+- **Fix:** selección con `get_main_activities()` + activities/aliases; si el launcher es un alias, se usa `targetActivity`.
+- **Verificado:** F-Droid 2.0.3 pasa de `org.fdroid.IconActivity` a `org.fdroid.MainActivity`.
+
+### Foco y posición en KDE Wayland
+
+- **Causa:** SDL/KWin deciden la posición; no hay activation token.
+- **Fix:** `apkstart-engine/src/window.rs` carga un script KWin efímero que busca la ventana por `SDL_APP_ID`/título, la centra en `workspace.activeScreen.geometry` sin redimensionar y asigna `workspace.activeWindow`.
+- **Verificado:** F-Droid se movió al monitor activo (1920,0), quedó centrado y con foco. Solo KDE Wayland; GNOME/Hyprland pendiente.
+
 ---
 
 ## 3. Limitaciones parciales
 
 | Área | Estado | Detalle |
 |---|---|---|
-| Foco/posición multi-monitor | **Parcial** | KWin decide la posición en Wayland; `--window-x/y` se ignoran. La ventana puede abrirse en el otro monitor. Falta activation token o regla KWin. |
-| Iconos adaptativos | **Parcial** | Se usa el bitmap si existe; si solo hay adaptive vectorial, se genera un PNG con la inicial. Falta renderizar el adaptive real y elegir la densidad máxima. |
+| Foco/posición multi-monitor | **Resuelto en KDE Wayland** | Helper KWin: mueve la ventana al monitor activo sin redimensionar y la enfoca. GNOME/Hyprland/X11 siguen pendientes. |
+| Iconos adaptativos | **Parcial** | Se elige la densidad máxima y se componen adaptive icons cuando foreground/background son bitmaps. Un foreground vectorial sigue cayendo al PNG con inicial. |
 | Red | **Parcial** | NAT de slirp; LAN/mDNS/Chromecast no transparentes. Proxy/DNS/puertos avanzados, Fase 4. |
-| Periféricos | **Parcial** | Audio/portapapeles funcionan. Cámara verificada con webcam del host; micrófono y gamepad implementados pero pendientes de prueba audible/física. |
-| Persistencia de ventana | **Parcial** | Tabla `window_state` existe, pero el visor es scrcpy y no se aplica tamaño/posición al reabrir. |
-| Activity principal | **Parcial** | `apk-info` devuelve la primera activity de launcher (F-Droid → `IconActivity`); `--start-app` funciona, pero la metadata no siempre es la principal. |
-| Sesiones tras reiniciar el daemon | **Parcial** | Si `apkstartd` muere, los scrcpy hijos sobreviven pero el daemon los pierde; falta tabla `sessions` v3 y adopción. |
+| Periféricos | **Parcial** | Audio/portapapeles funcionan. Cámara verificada. Gamepad visual y UHID dentro de Android verificados con 8BitDo; falta prueba audible formal del micrófono y prueba en un juego. |
+| Persistencia de ventana | **Parcial** | `window_state` existe, pero scrcpy 5.0.1 rechaza `--window-width/height` con `--flex-display`; tamaño/posición quedan para el visor propio (Fase 3). |
+| Activity principal | **Resuelto** | Se prefiere activity declarada con MAIN+LAUNCHER y, si solo hay alias, su `targetActivity`. F-Droid pasa de `IconActivity` a `MainActivity`. |
+| Sesiones tras reiniciar el daemon | **Resuelto** | Tabla `sessions` v3, `KillMode=process` y adopción por `/proc/<pid>/cmdline` (scrcpy + serial + package). Verificado reiniciando el daemon con scrcpy vivo. |
 | Micrófono del host | **Parcial** | El flag `-allow-host-audio` y `QEMU_AUDIO_IN_DRV=alsa` están puestos; el backend `pa` del emulador falla con PipeWire y falta una prueba audible formal. |
 
 ---

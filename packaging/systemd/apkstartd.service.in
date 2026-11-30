@@ -7,10 +7,14 @@ BusName=org.apkstart.Manager1
 Slice=models-apk.slice
 CPUAccounting=yes
 MemoryAccounting=yes
+MemoryHigh=4G
+MemoryMax=5G
+MemorySwapMax=2G
 IOAccounting=yes
 ExecStart=@APKSTARTD@
 Restart=on-failure
 RestartSec=3
+KillMode=process
 
 [Install]
 WantedBy=default.target

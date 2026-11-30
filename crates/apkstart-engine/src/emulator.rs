@@ -317,14 +317,17 @@ impl AndroidEmulator {
     }
 
     pub async fn ensure_running(&self) -> Result<Adb> {
-        if self.is_online().await {
-            let adb = Adb::new(&self.config);
+        let adb = Adb::new(&self.config);
+        if adb.is_online().await {
             adb.wait_boot(Duration::from_secs(self.config.boot_timeout_secs))
                 .await?;
-            return Ok(adb);
+        } else {
+            self.start().await?;
         }
-        self.start().await?;
-        Ok(Adb::new(&self.config))
+        // Evita que Android se duerma (doze) y apague la pantalla durante las
+        // sesiones. No es crítico para el lanzamiento.
+        adb.keep_awake().await;
+        Ok(adb)
     }
 
     pub async fn stop(&self) -> Result<()> {

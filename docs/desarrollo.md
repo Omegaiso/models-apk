@@ -200,7 +200,9 @@ La variante **B · Centro de control** es la implementada en GTK.
 
 El daemon tiene un bucle de sync cada 15 s y un limpiador de sesiones cada 5 s.
 Si una ventana se cierra a mano, el daemon la retira al comprobar
-`/proc/<pid>/cmdline`.
+`/proc/<pid>/cmdline`. Las sesiones se persisten en `sessions` v3 y se adoptan al
+arrancar; `apkstartd.service` usa `KillMode=process` para que scrcpy sobreviva al
+reinicio. Si paras el servicio definitivamente, cierra antes runtime/apps.
 
 ## 8. Build de release
 

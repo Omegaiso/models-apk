@@ -414,9 +414,13 @@ fn install_daemon_service(executable: &Path) -> Result<bool> {
          CPUAccounting=yes\n\
          MemoryAccounting=yes\n\
          IOAccounting=yes\n\
+         MemoryHigh=4G\n\
+         MemoryMax=5G\n\
+         MemorySwapMax=2G\n\
          ExecStart={exec}\n\
          Restart=on-failure\n\
          RestartSec=3\n\
+         KillMode=process\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n"

@@ -425,6 +425,16 @@
 - **Mapeo**: la silueta es visual; el panel lateral mantiene los números crudos. Xbox usa A/B/X/Y; Switch cambia la posición de A/B/X/Y; PS dibuja triángulo/cuadrado/círculo/cruz.
 - **Verificación**: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo test --workspace`; cinco tests del probador, incluido el render de todas las siluetas. Sin mando conectado en la captura final.
 
+### 2026-11-30 — Estabilidad del MVP: sesiones, ventana negra, KWin y metadatos
+
+- **Sesiones v3**: tabla `sessions` (package, pid, serial, title, log_path, started_at), migración 2→3 y métodos de persistencia/limpieza. El daemon adopta PIDs vivos al arrancar validando `/proc/<pid>/cmdline`; `apkstartd.service` usa `KillMode=process` para que scrcpy sobreviva al reinicio. Verificado con F-Droid abierto: el reinicio adoptó el mismo PID y `launch` no duplicó la ventana.
+- **Ventana negra**: lock por package durante comprobación + `ensure_running` + spawn, y `operation` serializa el arranque del runtime. Se añadió wake/`stayon`/`screen_off_timeout` por ADB. Cinco `launch` concurrentes devolvieron el mismo PID y dejaron un solo scrcpy/sesión. Estado: mitigado; queda soak largo y evaluar force-stop/primer frame.
+- **KDE Wayland**: `apkstart-engine/src/window.rs` carga un script KWin efímero que busca la ventana por `SDL_APP_ID`/título, la centra en `workspace.activeScreen.geometry` sin redimensionar y asigna `workspace.activeWindow`. Verificado con F-Droid en el monitor activo (1920,0), centrado y con foco. GNOME/Hyprland pendientes.
+- **Metadatos**: activity principal por activity declarada + alias `targetActivity`; F-Droid pasa de `IconActivity` a `MainActivity`. Iconos: variante de máxima densidad y composición de adaptive icons bitmap; foreground vectorial sigue usando el fallback con inicial.
+- **Gamepad UHID**: con el 8BitDo conectado y `gamepad_uhid=true`, Android enumera dos dispositivos UHID (`/sys/devices/virtual/misc/uhid/0006:045E:028E.*`) con clases KEYBOARD/GAMEPAD/JOYSTICK y ejes X/Y/Z/RZ/HAT + gatillos. Falta probar en un juego y la prueba audible del micrófono.
+- **Límite encontrado**: `scrcpy 5.0.1` rechaza `--window-width/--window-height` junto a `--flex-display`; se retiraron esos flags. La persistencia real de tamaño/posición queda para el visor propio (Fase 3); en KDE solo se recentra y enfoca.
+- **Verificación**: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo test --workspace` (79 tests); prueba funcional con emulador, F-Droid, 5 launches concurrentes, adopción tras reinicio, KWin multi-monitor e icono/activity reales.
+
 ---
 
 ## 6. Bloqueos y riesgos activos
@@ -438,11 +448,11 @@
 | `sudo` con contraseña | Activo | Instalación local en `~/Android/Sdk`; paquetes del sistema cuando el usuario autorice |
 | Input sintético en KDE Wayland | Activo | Validar manualmente; para automatizar, usar XWayland o cargar `uinput` con permiso |
 | Identidad de ventana (`app_id`) única por app | Resuelto | `SDL_APP_ID=io.github.apkstart.<pkg>` + `.desktop` con el mismo nombre y `StartupWMClass` |
-| Icono de alta resolución / adaptive icons | Activo | Se usa el bitmap si existe; si solo hay vectorial, fallback PNG con inicial. Falta renderizar el adaptive real y elegir la máxima densidad |
+| Icono de alta resolución / adaptive icons | Parcial | Se elige la máxima densidad y se componen adaptive bitmap; un foreground vectorial sigue usando el fallback con inicial |
 | Timer de sincronización atado al binario | Resuelto en gran parte | El daemon hace el sync; el timer solo queda como respaldo si `apkstartd` no está. Repetir `setup` si se mueve el binario. |
 | `./app.apk` requiere root y binfmt | Conocido | Script `packaging/binfmt/install.sh`; no se registró en esta sesión |
 | Activity principal | Activo | `apk-info` devuelve la primera activity de launcher (`IconActivity` en F-Droid); `scrcpy --start-app` funciona, pero la metadata debe corregirse |
-| Daemon y D-Bus | Parcial | `apkstartd` ya hace runtime/install/sync/launch/stop y sync loop; faltan tabla `sessions` y adopción de scrcpy |
+| Daemon y D-Bus | Parcial | `sessions` v3 y adopción de scrcpy resueltas; faltan tests D-Bus de integración y más soak de sesiones |
 | Android 15+ endurece displays virtuales | Conocido | Fijar API 34; imagen Google APIs para permitir `adb root` |
 | Imagen Play no redistribuible | Conocido | No empaquetar; descarga y aceptación por el usuario |
 | `FLAG_SECURE` / DRM / anticheat | Conocido | Documentar; no prometer compatibilidad |
@@ -450,4 +460,4 @@
 | Ventana negra al abrir una app | Abierto | Cerrar y reabrir; documentado en `docs/bugs.md`; siguiente: lock por package + wake/stay-awake + posible force-stop |
 | Instaladores y actualizaciones | Pendiente Fase 2 | Diseño en `docs/actualizaciones.md`; repositorio público y GitHub Actions |
 | Micrófono del host | Parcial | `-allow-host-audio` + `QEMU_AUDIO_IN_DRV=alsa`; falta prueba audible |
-| Gamepad UHID | Parcial | `--gamepad=uhid` verificado en args; falta mando físico |
+| Gamepad UHID | Parcial | Detector visual y UHID dentro de Android verificados con 8BitDo; falta prueba en un juego |

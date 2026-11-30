@@ -31,6 +31,8 @@ Sin Electron, sin Node y sin el escritorio Android.
 - Ofrece una UI de ajustes con estado del runtime, apps, CPU/RAM/GPU, integración y logs.
 - **Periféricos**: audio y portapapeles con scrcpy, cámara del host, micrófono del host y gamepad UHID, configurables y con botón **Probar** en cada tarjeta de Ajustes.
 - **Probador de mando**: cinco siluetas (Xbox, Switch Pro, PS3, PS4 y PS5) con sticks, D-pad, gatillos, touchpad y botones en vivo; la silueta se elige desde la propia ventana.
+- **Sesiones persistentes**: scrcpy se adopta tras reiniciar el daemon; en KDE Wayland la ventana se centra y enfoca en el monitor activo.
+- **Metadatos**: activity principal real y selección de icono por densidad/adaptive bitmap.
 
 ## Capturas
 

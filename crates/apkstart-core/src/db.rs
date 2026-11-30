@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{App, WindowState};
+use crate::model::{App, SessionRecord, WindowState};
 use crate::{Error, Result};
 
 const SCHEMA: &str = r#"
@@ -41,7 +41,16 @@ CREATE TABLE IF NOT EXISTS settings (
     value             TEXT NOT NULL
 );
 
-PRAGMA user_version = 2;
+CREATE TABLE IF NOT EXISTS sessions (
+    package           TEXT PRIMARY KEY,
+    pid               INTEGER NOT NULL,
+    serial            TEXT NOT NULL,
+    title             TEXT,
+    log_path          TEXT,
+    started_at        INTEGER NOT NULL
+);
+
+PRAGMA user_version = 3;
 "#;
 
 pub struct Db {
@@ -74,27 +83,43 @@ impl Db {
     }
 
     fn migrate(&self) -> Result<()> {
-        let version: i64 = self
+        let mut version: i64 = self
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => {
-                self.conn.execute_batch(SCHEMA)?;
-                Ok(())
-            }
-            // v1 -> v2: categorías freedesktop por app. `ALTER TABLE` añade la
-            // columna con valor por defecto y no toca las filas existentes.
-            1 => {
-                self.conn.execute_batch(
-                    "ALTER TABLE apps ADD COLUMN categories TEXT NOT NULL DEFAULT '[]';
-                     PRAGMA user_version = 2;",
-                )?;
-                Ok(())
-            }
-            2 => Ok(()),
-            other => Err(Error::InvalidState(format!(
-                "versión de base de datos desconocida: {other}"
-            ))),
+        if version == 0 {
+            self.conn.execute_batch(SCHEMA)?;
+            return Ok(());
+        }
+        // v1 -> v2: categorías freedesktop por app. `ALTER TABLE` añade la
+        // columna con valor por defecto y no toca las filas existentes.
+        if version == 1 {
+            self.conn.execute_batch(
+                "ALTER TABLE apps ADD COLUMN categories TEXT NOT NULL DEFAULT '[]';",
+            )?;
+            version = 2;
+        }
+        // v2 -> v3: tabla de sesiones scrcpy para poder adoptarlas al reiniciar
+        // el daemon.
+        if version == 2 {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS sessions (
+                    package           TEXT PRIMARY KEY,
+                    pid               INTEGER NOT NULL,
+                    serial            TEXT NOT NULL,
+                    title             TEXT,
+                    log_path          TEXT,
+                    started_at        INTEGER NOT NULL
+                );
+                PRAGMA user_version = 3;",
+            )?;
+            version = 3;
+        }
+        if version == 3 {
+            Ok(())
+        } else {
+            Err(Error::InvalidState(format!(
+                "versión de base de datos desconocida: {version}"
+            )))
         }
     }
 
@@ -170,6 +195,8 @@ impl Db {
             .execute("DELETE FROM apps WHERE package = ?1", [package])?;
         self.conn
             .execute("DELETE FROM window_state WHERE package = ?1", [package])?;
+        self.conn
+            .execute("DELETE FROM sessions WHERE package = ?1", [package])?;
         Ok(())
     }
 
@@ -248,6 +275,50 @@ impl Db {
             .optional()?;
         Ok(value)
     }
+
+    pub fn upsert_session(&self, session: &SessionRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO sessions (package, pid, serial, title, log_path, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(package) DO UPDATE SET
+                pid = excluded.pid,
+                serial = excluded.serial,
+                title = excluded.title,
+                log_path = excluded.log_path,
+                started_at = excluded.started_at",
+            params![
+                session.package,
+                session.pid as i64,
+                session.serial,
+                session.title,
+                path_to_string(session.log_path.as_deref()),
+                session.started_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_session(&self, package: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM sessions WHERE package = ?1", [package])?;
+        Ok(())
+    }
+
+    pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT package, pid, serial, title, log_path, started_at
+             FROM sessions ORDER BY package",
+        )?;
+        let sessions = statement
+            .query_map([], row_to_session)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(sessions)
+    }
+
+    pub fn clear_sessions(&self) -> Result<()> {
+        self.conn.execute_batch("DELETE FROM sessions;")?;
+        Ok(())
+    }
 }
 
 fn path_to_string(path: Option<&Path>) -> Option<String> {
@@ -273,6 +344,17 @@ fn row_to_app(row: &rusqlite::Row<'_>) -> rusqlite::Result<App> {
         installed_at: row.get(12)?,
         last_launched_at: row.get(13)?,
         enabled: row.get::<_, i64>(14)? != 0,
+    })
+}
+
+fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+    Ok(SessionRecord {
+        package: row.get(0)?,
+        pid: row.get::<_, i64>(1)? as u32,
+        serial: row.get(2)?,
+        title: row.get(3)?,
+        log_path: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
+        started_at: row.get(5)?,
     })
 }
 
@@ -326,8 +408,8 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v1_database_to_v2_without_losing_data() {
-        // Esquema v1 (sin `categories`) con una fila ya registrada.
+    fn migrates_v1_database_to_v3_without_losing_data() {
+        // Esquema v1 (sin `categories` ni `sessions`) con una fila ya registrada.
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE apps (
@@ -361,7 +443,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
 
         // La columna migrada acepta escrituras y las conserva.
         let mut updated = app;
@@ -371,6 +453,11 @@ mod tests {
             db.get_app("org.example.app").unwrap().unwrap().categories,
             vec!["Game".to_string()]
         );
+
+        // La tabla de sesiones creada en v3 es usable.
+        db.upsert_session(&SessionRecord::new("org.example.app", 42, "emulator-5556"))
+            .unwrap();
+        assert_eq!(db.list_sessions().unwrap().len(), 1);
     }
 
     #[test]
@@ -405,8 +492,113 @@ mod tests {
         db.upsert_app(&sample_app()).unwrap();
         db.set_window_state(&WindowState::new("org.example.app", 800, 600))
             .unwrap();
+        db.upsert_session(&SessionRecord::new(
+            "org.example.app",
+            1234,
+            "emulator-5556",
+        ))
+        .unwrap();
         db.delete_app("org.example.app").unwrap();
         assert!(db.get_app("org.example.app").unwrap().is_none());
         assert!(db.get_window_state("org.example.app").unwrap().is_none());
+        assert!(db.list_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn migrates_v2_database_to_v3_adds_sessions() {
+        // Esquema v2 completo (apps con categories, window_state, settings) sin
+        // tabla de sesiones, tal y como lo dejó la migración 1 -> 2.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE apps (
+                package           TEXT PRIMARY KEY,
+                label             TEXT NOT NULL,
+                version_name      TEXT,
+                version_code      INTEGER NOT NULL DEFAULT 0,
+                activity          TEXT,
+                icon_path         TEXT,
+                apk_path          TEXT,
+                min_sdk           INTEGER,
+                target_sdk        INTEGER,
+                abis              TEXT NOT NULL DEFAULT '[]',
+                categories        TEXT NOT NULL DEFAULT '[]',
+                orientation       TEXT,
+                installed_at      INTEGER NOT NULL,
+                last_launched_at  INTEGER,
+                enabled           INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE window_state (
+                package           TEXT PRIMARY KEY,
+                width             INTEGER NOT NULL,
+                height            INTEGER NOT NULL,
+                maximized         INTEGER NOT NULL DEFAULT 0,
+                fullscreen        INTEGER NOT NULL DEFAULT 0,
+                output            TEXT,
+                scale             REAL NOT NULL DEFAULT 1.0,
+                updated_at        INTEGER NOT NULL
+            );
+            CREATE TABLE settings (
+                key               TEXT PRIMARY KEY,
+                value             TEXT NOT NULL
+            );
+            INSERT INTO apps (package, label, installed_at)
+            VALUES ('org.example.app', 'Example', 12345);
+            PRAGMA user_version = 2;",
+        )
+        .unwrap();
+
+        let db = Db::from_connection(conn).unwrap();
+
+        let version: i64 = db
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        assert_eq!(
+            db.get_app("org.example.app").unwrap().unwrap().label,
+            "Example"
+        );
+
+        db.upsert_session(&SessionRecord::new("org.example.app", 99, "emulator-5556"))
+            .unwrap();
+        assert_eq!(db.list_sessions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn session_roundtrip() {
+        let db = Db::open_in_memory().unwrap();
+        let mut session = SessionRecord::new("org.example.app", 42, "emulator-5556");
+        session.title = Some("Example".to_string());
+        session.log_path = Some(PathBuf::from("/tmp/example.log"));
+        db.upsert_session(&session).unwrap();
+
+        let stored = db.list_sessions().unwrap();
+        assert_eq!(stored, vec![session]);
+
+        db.delete_session("org.example.app").unwrap();
+        assert!(db.list_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn clear_sessions_removes_all() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_session(&SessionRecord::new("a.example", 1, "emulator-5556"))
+            .unwrap();
+        db.upsert_session(&SessionRecord::new("b.example", 2, "emulator-5556"))
+            .unwrap();
+        db.clear_sessions().unwrap();
+        assert!(db.list_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn upsert_session_replaces_existing_pid() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_session(&SessionRecord::new("org.example.app", 1, "emulator-5556"))
+            .unwrap();
+        db.upsert_session(&SessionRecord::new("org.example.app", 2, "emulator-5556"))
+            .unwrap();
+        let stored = db.list_sessions().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].pid, 2);
     }
 }

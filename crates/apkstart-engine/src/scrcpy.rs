@@ -42,9 +42,13 @@ impl ScrcpyOptions {
     }
 }
 
-pub struct ScrcpySession {
-    child: Child,
-    log_path: PathBuf,
+/// Sesión scrcpy: proceso hijo vivo o PID adoptado de una ejecución anterior.
+///
+/// La variante `Adopted` no puede consultar un `ExitStatus` real; la vigilancia
+/// se hace sondeando `/proc`/`kill(0)`.
+pub enum ScrcpySession {
+    Child { child: Child, log_path: PathBuf },
+    Adopted { pid: u32, log_path: PathBuf },
 }
 
 impl ScrcpySession {
@@ -128,25 +132,85 @@ impl ScrcpySession {
             )));
         }
 
-        Ok(Self { child, log_path })
+        // Best-effort: en KDE Wayland, recentra y enfoca la ventana en el
+        // monitor activo. Fuera de KDE o sin qdbus no hace nada.
+        crate::window::spawn_place_on_active_screen(options.package.clone(), options.title.clone());
+
+        Ok(Self::Child { child, log_path })
+    }
+
+    /// Adopta una sesión scrcpy existente a partir de su PID (por ejemplo, tras
+    /// reiniciar el daemon). El proceso ya no es hijo nuestro, así que no hay
+    /// `ExitStatus` que esperar.
+    pub fn adopt(pid: u32, log_path: PathBuf) -> Self {
+        Self::Adopted { pid, log_path }
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.child.id()
+        match self {
+            Self::Child { child, .. } => child.id(),
+            Self::Adopted { pid, .. } => Some(*pid),
+        }
     }
 
     pub fn log_path(&self) -> &std::path::Path {
-        &self.log_path
+        match self {
+            Self::Child { log_path, .. } | Self::Adopted { log_path, .. } => log_path,
+        }
     }
 
-    pub async fn wait(&mut self) -> Result<std::process::ExitStatus> {
-        Ok(self.child.wait().await?)
+    /// Espera a que la sesión termine. Para un hijo espera su salida; para un
+    /// adoptado solo espera a que desaparezca el proceso (sin estado de salida).
+    pub async fn wait(&mut self) -> Result<()> {
+        match self {
+            Self::Child { child, .. } => {
+                child.wait().await?;
+                Ok(())
+            }
+            Self::Adopted { pid, .. } => {
+                let pid = *pid;
+                while process_alive(pid) {
+                    sleep(Duration::from_millis(250)).await;
+                }
+                Ok(())
+            }
+        }
     }
 
     pub async fn kill(&mut self) -> Result<()> {
-        self.child.kill().await?;
-        Ok(())
+        match self {
+            Self::Child { child, .. } => {
+                child.kill().await?;
+                Ok(())
+            }
+            Self::Adopted { pid, .. } => {
+                let pid = *pid as libc::pid_t;
+                // SIGTERM pide a scrcpy que cierre la ventana con limpieza.
+                let result = unsafe { libc::kill(pid, libc::SIGTERM) };
+                if result != 0 {
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() != Some(libc::ESRCH) {
+                        return Err(Error::Scrcpy(format!(
+                            "no se pudo terminar scrcpy (pid {pid}): {error}"
+                        )));
+                    }
+                }
+                Ok(())
+            }
+        }
     }
+}
+
+fn process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if result == 0 {
+        return true;
+    }
+    // EPERM: el proceso existe pero no es nuestro; ESRCH: ya no existe.
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 fn log_tail(path: &std::path::Path, lines: usize) -> String {
@@ -156,4 +220,22 @@ fn log_tail(path: &std::path::Path, lines: usize) -> String {
     let all = text.lines().collect::<Vec<_>>();
     let start = all.len().saturating_sub(lines);
     all[start..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adopted_session_reports_pid_and_log_path() {
+        let path = PathBuf::from("/tmp/example.log");
+        let session = ScrcpySession::adopt(12345, path.clone());
+        assert_eq!(session.pid(), Some(12345));
+        assert_eq!(session.log_path(), path.as_path());
+    }
+
+    #[test]
+    fn process_alive_rejects_zero() {
+        assert!(!process_alive(0));
+    }
 }

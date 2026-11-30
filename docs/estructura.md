@@ -63,8 +63,9 @@ models-apk/
 |---|---|
 | `src/emulator.rs` | `AndroidEmulator`: `checks`, `start`, `stop`, `status`, `ensure_running`, `is_online`; flags de QEMU, quickboot y cold boot. |
 | `src/adb.rs` | Cliente ADB con timeout, serial propio, `install`, `shell`, `list_packages`, `pull`. |
-| `src/scrcpy.rs` | `ScrcpyOptions`, `ScrcpySession`: spawn, logs, PID, `wait`, `kill`; argumentos de display y `SDL_APP_ID`. |
+| `src/scrcpy.rs` | `ScrcpyOptions`, `ScrcpySession`: spawn, adopción por PID, logs, `wait`, `kill`; argumentos de display y `SDL_APP_ID`. |
 | `src/display.rs` | Descubre `DISPLAY`/`WAYLAND_DISPLAY` si el daemon arrancó sin el entorno gráfico. |
+| `src/window.rs` | Mueve y enfoca la ventana scrcpy en el monitor activo de KDE Wayland mediante scripting KWin; no-op fuera de KDE. |
 | `src/error.rs` | Errores del motor. |
 
 ### `apkstart-app`
@@ -76,8 +77,8 @@ models-apk/
 
 | Archivo | Contenido |
 |---|---|
-| `src/main.rs` | Arranque tokio, conexión D-Bus de sesión, bucle de sync cada 15 s y limpieza de sesiones cada 5 s. |
-| `src/manager.rs` | `Manager`: runtime, apps, install, sync, launch/stop, mapa de sesiones y PID liveness. |
+| `src/main.rs` | Arranque tokio, recuperación/adopción de sesiones, conexión D-Bus, sync cada 15 s y limpieza cada 5 s. |
+| `src/manager.rs` | `Manager`: runtime, apps, install, sync, launch/stop con lock por package, mapa de sesiones, persistencia/adopción y PID liveness. |
 | `src/dbus.rs` | Interfaz `org.apkstart.Manager1` y serialización JSON. |
 
 ### `apkstart-cli`
@@ -148,15 +149,18 @@ probar otros perfiles de display sin tocar la configuración global.
 ### `window_state`
 
 `package PK, width, height, maximized, fullscreen, output, scale, updated_at`.
-Se usa para persistir tamaño/estado; la integración con el visor propio aún es
-parcial.
+Se usa para persistir tamaño/estado; scrcpy 5.0.1 no aplica width/height con
+`--flex-display`, así que la integración completa queda para el visor propio.
 
 ### `settings`
 
 `key TEXT PK, value TEXT` para preferencias sueltas.
 
-> **v3 pendiente:** tabla `sessions` (package, pid, display, timestamps) para
-> adoptar sesiones scrcpy tras reiniciar el daemon.
+### `sessions` (v3)
+
+`package PK, pid, serial, title, log_path, started_at`. Se escribe al abrir una
+ventana y se usa al arrancar `apkstartd` para adoptar un scrcpy vivo. El servicio
+lleva `KillMode=process` para que el hijo sobreviva al reinicio del daemon.
 
 ## 5. Rutas y variables
 

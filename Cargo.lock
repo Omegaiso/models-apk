@@ -147,6 +147,7 @@ name = "apkstart-apk"
 version = "0.1.0"
 dependencies = [
  "apk-info",
+ "png",
  "serde",
  "thiserror",
 ]
@@ -213,6 +214,7 @@ name = "apkstart-engine"
 version = "0.1.0"
 dependencies = [
  "apkstart-core",
+ "libc",
  "serde",
  "thiserror",
  "tokio",
