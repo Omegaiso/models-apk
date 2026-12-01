@@ -152,6 +152,11 @@ sequenceDiagram
 5. `Manager` guarda el `Child` de scrcpy, persiste `sessions` (v3) y devuelve su
    PID. Al reiniciar el daemon, `recover_sessions()` adopta los PIDs vivos.
 
+Al detener, `AndroidEmulator::stop` envía `adb emu kill` y espera al **proceso
+QEMU** (no a que ADB quede offline, que ocurre antes de guardar el snapshot).
+`shutdown_timeout_secs` limita la espera; si se agota, manda SIGTERM y luego
+SIGKILL. La UI muestra `Stopping`/“Deteniendo…” mientras QEMU sigue vivo.
+
 ### Densidad
 
 Android dibuja en **dp**, no en píxeles. La fórmula usada es:

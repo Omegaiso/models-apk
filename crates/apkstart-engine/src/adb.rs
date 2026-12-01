@@ -124,6 +124,15 @@ impl Adb {
         matches!(self.get_state().await.as_deref(), Ok("device"))
     }
 
+    /// Variante con timeout corto para no bloquear una parada si el servidor
+    /// ADB está atascado.
+    pub async fn is_online_timeout(&self, limit: Duration) -> bool {
+        matches!(
+            timeout(limit, self.get_state()).await,
+            Ok(Ok(state)) if state == "device"
+        )
+    }
+
     pub async fn wait_for_device(&self, limit: Duration) -> Result<()> {
         let deadline = tokio::time::Instant::now() + limit;
         loop {

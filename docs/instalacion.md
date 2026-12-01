@@ -343,6 +343,7 @@ Los paquetes de distro deben ejecutar el hook de binfmt en `postinst` y
 | La cámara sale negra | Webcam no seleccionada o en uso | `apkstart peripherals --camera-back webcam0` y `runtime restart`. |
 | El micrófono no captura | Backend de audio del emulador | Revisar `QEMU_AUDIO_IN_DRV=alsa`; probar otra fuente en PipeWire. |
 | El gamepad no aparece | UHID o mando no visible | Android 12+; conectar antes de abrir la app; usa **Probar mando**. |
+| Android tarda en detenerse | QEMU guarda el snapshot de quickboot | Es normal unos segundos; la UI muestra “Deteniendo…”. Si supera `APKSTART_SHUTDOWN_TIMEOUT` (20 s), se fuerza el cierre. |
 | USB host falla con permiso denegado | Falta la regla udev uaccess | `sudo packaging/install.sh` o instalar `99-apkstart-usb.rules`; reconectar el dispositivo. |
 | La notificación no aparece en el escritorio | App no registrada, puente apagado o sin daemon | `apkstart notifications --list`; `apkstart notifications --enable on`; `systemctl --user status apkstartd`. |
 | Conflicto de carpeta compartida | Cambiaron host y Android a la vez | Buscar `*.conflict-*-guest.*`; el original conserva la versión del host. |

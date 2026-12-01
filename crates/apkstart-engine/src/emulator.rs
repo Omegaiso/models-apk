@@ -1,7 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use apkstart_core::{Config, RuntimeState, RuntimeStatus};
 use serde::{Deserialize, Serialize};
@@ -188,6 +188,7 @@ impl AndroidEmulator {
 
     pub async fn status(&self) -> RuntimeStatus {
         let adb = Adb::new(&self.config);
+        let process = emulator_process(&self.config);
         if adb.is_online().await {
             let booted = adb
                 .shell(&["getprop", "sys.boot_completed"])
@@ -203,6 +204,18 @@ impl AndroidEmulator {
                     boot_completed: false,
                     message: Some("emulador online, Android aún arrancando".to_string()),
                 }
+            }
+        } else if let Some(pid) = process {
+            // Sin el flag `stopping` del Manager no se puede distinguir un
+            // arranque de una parada; se informa como arranque y el daemon
+            // responde `stopping` mientras dura `stop_runtime`.
+            RuntimeStatus {
+                state: RuntimeState::Starting,
+                serial: Some(self.config.serial()),
+                boot_completed: false,
+                message: Some(format!(
+                    "QEMU vivo (pid {pid}) pero Android aún no responde"
+                )),
             }
         } else {
             RuntimeStatus::stopped(Some(self.config.serial()))
@@ -355,21 +368,88 @@ impl AndroidEmulator {
     }
 
     pub async fn stop(&self) -> Result<()> {
-        let adb = Adb::new(&self.config);
-        if !adb.is_online().await {
+        // Si no hay proceso QEMU, no hay nada que parar (aunque ADB tenga una
+        // entrada obsoleta).
+        if emulator_process(&self.config).is_none() {
             return Ok(());
         }
-        adb.emu_kill().await?;
-        // El apagado con quickboot puede tardar en guardar el snapshot.
-        for _ in 0..120 {
-            if !adb.is_online().await {
+
+        let adb = Adb::new(&self.config);
+        if adb.is_online_timeout(Duration::from_secs(3)).await
+            && let Err(error) = adb.emu_kill().await
+        {
+            tracing::warn!(%error, "adb emu kill falló; se esperará al proceso QEMU");
+        }
+
+        // `adb emu kill` puede dejar ADB offline antes de que QEMU termine de
+        // guardar el snapshot. Se espera al proceso real, no al estado de ADB.
+        let deadline =
+            Instant::now() + Duration::from_secs(self.config.shutdown_timeout_secs.max(1));
+        while emulator_process(&self.config).is_some() {
+            if Instant::now() >= deadline {
+                let Some(pid) = emulator_process(&self.config) else {
+                    return Ok(());
+                };
+                tracing::warn!(
+                    pid,
+                    timeout = self.config.shutdown_timeout_secs,
+                    "QEMU no cerró a tiempo; forzando SIGTERM"
+                );
+                terminate_process(pid, libc::SIGTERM);
+                for _ in 0..10 {
+                    if emulator_process(&self.config).is_none() {
+                        return Ok(());
+                    }
+                    sleep(Duration::from_millis(200)).await;
+                }
+                if let Some(pid) = emulator_process(&self.config) {
+                    tracing::warn!(pid, "QEMU sigue vivo; forzando SIGKILL");
+                    terminate_process(pid, libc::SIGKILL);
+                }
                 return Ok(());
             }
-            sleep(Duration::from_millis(500)).await;
+            sleep(Duration::from_millis(200)).await;
         }
-        Err(Error::Timeout(
-            "el emulador sigue online 60 s después de adb emu kill".to_string(),
-        ))
+        Ok(())
+    }
+}
+
+/// Busca el proceso QEMU del AVD/puerto configurado en `/proc`.
+fn emulator_process(config: &Config) -> Option<u32> {
+    let avd = format!("-avd {}", config.avd_name);
+    let port = format!("-port {}", config.emulator_port);
+    let entries = fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.is_empty() || !name.chars().all(|character| character.is_ascii_digit()) {
+            continue;
+        }
+        let path = entry.path().join("cmdline");
+        let Ok(bytes) = fs::read(path) else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let cmdline = String::from_utf8_lossy(&bytes).replace('\0', " ");
+        if cmdline.contains("qemu-system")
+            && (cmdline.contains(&avd) || cmdline.contains(&port))
+            && let Ok(pid) = name.parse::<u32>()
+        {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+fn terminate_process(pid: u32, signal: libc::c_int) {
+    let result = unsafe { libc::kill(pid as libc::pid_t, signal) };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            tracing::warn!(pid, signal, %error, "no se pudo señalizar QEMU");
+        }
     }
 }
 

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use apkstart_app::SyncReport;
 use apkstart_core::{App, Config, Db, RuntimeStatus, SessionRecord, WindowState, now_unix};
@@ -24,6 +25,7 @@ pub struct Manager {
     launcher: PathBuf,
     sessions: tokio::sync::Mutex<HashMap<String, ScrcpySession>>,
     operation: tokio::sync::Mutex<()>,
+    stopping: AtomicBool,
     shared_lock: tokio::sync::Mutex<()>,
     package_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -40,6 +42,7 @@ impl Manager {
             launcher,
             sessions: tokio::sync::Mutex::new(HashMap::new()),
             operation: tokio::sync::Mutex::new(()),
+            stopping: AtomicBool::new(false),
             shared_lock: tokio::sync::Mutex::new(()),
             package_locks: std::sync::Mutex::new(HashMap::new()),
         }
@@ -62,6 +65,12 @@ impl Manager {
 
     /// Estado actual del runtime Android.
     pub async fn runtime_status(&self) -> RuntimeStatus {
+        if self.stopping.load(Ordering::Relaxed) {
+            return RuntimeStatus::stopping(
+                Some(self.config.serial()),
+                "cerrando QEMU y guardando el snapshot; espera a que termine",
+            );
+        }
         AndroidEmulator::new(self.config.clone()).status().await
     }
 
@@ -85,8 +94,11 @@ impl Manager {
     /// Detiene el emulador; las sesiones scrcpy mueren al perder ADB.
     pub async fn stop_runtime(&self) -> Result<RuntimeStatus, String> {
         let _operation = self.operation.lock().await;
-        let emulator = AndroidEmulator::new(self.config.clone());
-        emulator.stop().await.map_err(|error| error.to_string())?;
+        self.stopping.store(true, Ordering::Relaxed);
+        let emulator = AndroidEmulator::new(self.fresh_config());
+        let result = emulator.stop().await;
+        self.stopping.store(false, Ordering::Relaxed);
+        result.map_err(|error| error.to_string())?;
         let mut sessions = self.sessions.lock().await;
         for (_, mut session) in sessions.drain() {
             let _ = session.kill().await;

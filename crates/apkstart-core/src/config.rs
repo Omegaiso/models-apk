@@ -92,6 +92,9 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub state_dir: PathBuf,
     pub boot_timeout_secs: u64,
+    /// Segundos máximos para que QEMU cierre tras `adb emu kill` antes de
+    /// forzar SIGTERM/SIGKILL.
+    pub shutdown_timeout_secs: u64,
     pub allow_tcg: bool,
     pub cold_boot: bool,
 }
@@ -169,6 +172,7 @@ impl Default for Config {
             data_dir,
             state_dir,
             boot_timeout_secs: 180,
+            shutdown_timeout_secs: 20,
             allow_tcg: false,
             cold_boot: false,
         }
@@ -463,6 +467,11 @@ impl Config {
         if let Ok(value) = env::var("APKSTART_COLD_BOOT") {
             self.cold_boot = matches!(value.as_str(), "1" | "true" | "yes");
         }
+        if let Some(value) = env::var_os("APKSTART_SHUTDOWN_TIMEOUT")
+            .and_then(|v| v.to_str().and_then(|s| s.parse().ok()))
+        {
+            self.shutdown_timeout_secs = value;
+        }
         if let Some(value) = env::var_os("APKSTART_HTTP_PROXY") {
             self.http_proxy = normalize_network_value(&value.to_string_lossy());
         }
@@ -629,6 +638,7 @@ mod tests {
         assert!(config.usb_passthrough.is_empty());
         assert!(config.http_proxy.is_none());
         assert!(config.dns_server.is_none());
+        assert_eq!(config.shutdown_timeout_secs, 20);
     }
 
     #[test]

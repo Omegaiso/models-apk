@@ -111,6 +111,7 @@ pub enum RuntimeState {
     Stopped,
     Starting,
     Running,
+    Stopping,
     Degraded,
     Failed,
 }
@@ -121,6 +122,7 @@ impl RuntimeState {
             Self::Stopped => "stopped",
             Self::Starting => "starting",
             Self::Running => "running",
+            Self::Stopping => "stopping",
             Self::Degraded => "degraded",
             Self::Failed => "failed",
         }
@@ -151,6 +153,15 @@ impl RuntimeStatus {
             serial: Some(serial),
             boot_completed: true,
             message: None,
+        }
+    }
+
+    pub fn stopping(serial: Option<String>, message: impl Into<String>) -> Self {
+        Self {
+            state: RuntimeState::Stopping,
+            serial,
+            boot_completed: false,
+            message: Some(message.into()),
         }
     }
 }

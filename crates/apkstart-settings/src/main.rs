@@ -465,6 +465,14 @@ fn build_ui(app: &adw::Application) {
         gtk::glib::ControlFlow::Continue
     });
 
+    // Refresca el estado con frecuencia para que “Deteniendo…” aparezca
+    // mientras QEMU guarda el snapshot y desaparezca al cerrar de verdad.
+    let tx_status = tx.clone();
+    gtk::glib::timeout_add_local(Duration::from_secs(2), move || {
+        spawn_status(tx_status.clone());
+        gtk::glib::ControlFlow::Continue
+    });
+
     spawn_status(tx.clone());
     spawn_apps(tx.clone());
     spawn_resources(tx.clone());
@@ -545,7 +553,15 @@ fn build_home(tx: &Sender<Msg>, nav: &Nav) -> HomePage {
     let tx_start = tx.clone();
     start.connect_clicked(move |_| spawn_action(tx_start.clone(), &["runtime", "start"]));
     let tx_stop = tx.clone();
-    stop.connect_clicked(move |_| spawn_action(tx_stop.clone(), &["runtime", "stop"]));
+    let title_for_stop = hero_title.clone();
+    let sub_for_stop = hero_sub.clone();
+    let pill_for_stop = pill.clone();
+    stop.connect_clicked(move |_| {
+        title_for_stop.set_text("Deteniendo Android…");
+        sub_for_stop.set_text("Guardando el snapshot y cerrando QEMU.");
+        ui::set_pill(&pill_for_stop, "Deteniendo…", "warn");
+        spawn_action(tx_stop.clone(), &["runtime", "stop"]);
+    });
     let tx_sync = tx.clone();
     sync.connect_clicked(move |_| spawn_action(tx_sync.clone(), &["sync"]));
     let nav_see_all = nav.clone();
@@ -575,6 +591,7 @@ fn update_home_status(home: &HomePage, result: &Result<RuntimeStatus, String>) {
                 RuntimeState::Stopped => ("Android está detenido", "Detenido", ""),
                 RuntimeState::Starting => ("Arrancando Android", "Arrancando…", "accent"),
                 RuntimeState::Running => ("Todo listo para abrir apps", "En ejecución", "ok"),
+                RuntimeState::Stopping => ("Deteniendo Android…", "Deteniendo…", "warn"),
                 RuntimeState::Degraded => ("Android en estado degradado", "Degradado", "warn"),
                 RuntimeState::Failed => ("Android no pudo arrancar", "Error", "hot"),
             };
