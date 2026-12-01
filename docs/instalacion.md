@@ -15,12 +15,22 @@ También se puede instalar en una línea desde cualquier directorio:
 curl -fsSL https://raw.githubusercontent.com/Omegaiso/models-apk/main/install.sh | sh
 ```
 
-El script clona el repo en un directorio temporal si no estás dentro de él,
-compila `target/release` con un solo job y sin LTO para no saturar equipos con
-poca RAM, y delega en `packaging/install.sh`. Para forzar el perfil completo:
+El instalador universal descarga el tarball compilado del último release,
+verifica `SHA256SUMS` y ejecuta su installer. Si no hay release utilizable,
+clona `main`, compila `target/release` con un solo job y sin LTO para no saturar
+equipos con poca RAM. Para forzar el perfil completo desde fuente:
 
 ```bash
 APKSTART_FULL_RELEASE=1 ./install.sh
+```
+
+En Arch también se puede instalar el tarball descargado:
+
+```bash
+curl -fsSLO https://github.com/Omegaiso/models-apk/releases/download/v0.1.0-beta.3/models-apk-0.1.0-beta.3-x86_64-linux.tar.gz
+tar xzf models-apk-0.1.0-beta.3-x86_64-linux.tar.gz
+cd models-apk-0.1.0-beta.3-x86_64-linux
+./install.sh
 ```
 
 `packaging/install.sh`:

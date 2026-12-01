@@ -82,33 +82,33 @@ unos **10–20 s**; el primero en frío, **1–2 min**.
 
 ## Instalación
 
-### Beta 0.2
+### Beta 0.3
 
 Última release: [v0.1.0-beta.3](https://github.com/Omegaiso/models-apk/releases/tag/v0.1.0-beta.3)
 (`.deb` amd64, tarball x86_64 y `SHA256SUMS`).
 
 ### Paquetes de distro
 
-La beta publica `.deb` amd64 y tarball; los paquetes RPM y de repo Arch
-todavía no están publicados:
+La beta publica `.deb` amd64, tarball portable y `SHA256SUMS`. Los paquetes RPM
+y de repo Arch todavía no están publicados.
 
 ```bash
 # Debian / Ubuntu / derivados
 sudo apt install ./models-apk_*_amd64.deb
 
-# Fedora / RHEL / derivados
-sudo dnf install ./models-apk-*.x86_64.rpm
+# Arch Linux y otras distros: tarball portable (sin compilar)
+curl -fsSLO https://github.com/Omegaiso/models-apk/releases/download/v0.1.0-beta.3/models-apk-0.1.0-beta.3-x86_64-linux.tar.gz
+tar xzf models-apk-0.1.0-beta.3-x86_64-linux.tar.gz
+cd models-apk-0.1.0-beta.3-x86_64-linux
+./install.sh
 
-# Arch Linux / derivados
-sudo pacman -U models-apk-*.pkg.tar.zst
-
-# Instalador universal (compila desde fuente)
+# Instalador universal: usa el tarball compilado del último release;
+# solo compila desde fuente si no hay release utilizable.
 curl -fsSL https://raw.githubusercontent.com/Omegaiso/models-apk/main/install.sh | sh
 ```
 
-> Los paquetes `.deb`/`.rpm`/Arch todavía no están publicados. El instalador
-> universal ya funciona: clona el repo, compila si hace falta y ejecuta la
-> instalación del sistema (pide sudo).
+> El instalador universal verifica `SHA256SUMS` y ejecuta la instalación del
+> sistema (pide sudo). Si el release no está disponible, clona `main` y compila.
 
 ### Desde el código (hoy)
 

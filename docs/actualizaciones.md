@@ -99,20 +99,16 @@ sigue necesitando `apkstart setup` una vez (MIME + daemon).
 
 Responsabilidades:
 
-1. Detectar arquitectura (`x86_64`) y distro (`/etc/os-release`).
-2. Consultar la última release pública:
-   `https://api.github.com/repos/Omegaiso/models-apk/releases/latest`.
-3. Elegir el asset según el gestor:
-   - `apt` → `.deb`
-   - `dnf`/`yum` → `.rpm`
-   - `pacman` → `.pkg.tar.zst`
-   - fallback → tarball a `~/.local` (sin root, sin binfmt del sistema).
-4. Descargar a un directorio temporal, verificar `SHA256SUMS` y instalar con
-   `sudo apt install`, `sudo dnf install` o `sudo pacman -U`.
-5. Ejecutar el hook de binfmt (los paquetes ya lo hacen; el fallback debe
-   pedirlo explícitamente).
-6. No ejecutar binarios descargados sin verificar; no usar `curl | sh` para
-   nada que no sea este script fijado por URL HTTPS.
+1. Si se ejecuta desde un repo o tarball portable, usa esa copia.
+2. Si se ejecuta desde `curl`, consulta la lista de releases públicas y elige
+   el tarball `models-apk-*-x86_64-linux.tar.gz` más reciente (incluye beta).
+3. Descarga el tarball y `SHA256SUMS`, verifica la suma y ejecuta el
+   `install.sh` portable, que instala binarios, binfmt, udev, systemd/D-Bus y
+   `.desktop`.
+4. Si no hay release utilizable o falla la descarga, clona `main`, compila
+   `target/release` con un job y sin LTO, y llama a `packaging/install.sh`.
+5. No ejecutar binarios descargados sin verificar; el `SHA256SUMS` es
+   obligatorio cuando existe.
 
 Modos:
 
