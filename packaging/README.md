@@ -52,3 +52,53 @@ xdg-mime query default application/vnd.android.package-archive
 systemctl --user status apkstartd.service
 busctl --user call org.apkstart.Manager1 /org/apkstart/Manager1 org.apkstart.Manager1 GetVersion
 ```
+
+## Paquetes de distribución
+
+Desde un checkout con `target/release` ya compilado:
+
+```bash
+cargo build --release --locked
+```
+
+### Debian/Ubuntu (`.deb`)
+
+```bash
+bash packaging/debian/build-deb.sh                 # dist/models-apk_<version>_<arch>.deb
+bash packaging/debian/build-deb.sh target/release dist
+VERSION=0.2.0 DEB_ARCH=amd64 bash packaging/debian/build-deb.sh target/release dist
+sudo apt install ./dist/models-apk_0.1.0_amd64.deb
+```
+
+El script no necesita root y no ejecuta `postinst`/`prerm` al generar el paquete.
+La versión se lee de `[workspace.package]` en `Cargo.toml`; `VERSION` y `DEB_ARCH`
+permiten sobrescribirla. Detalle en [`debian/README.md`](debian/README.md).
+
+### Arch Linux
+
+```bash
+cd packaging/arch
+makepkg -si
+```
+
+El `PKGBUILD` usa la etiqueta `_tag="v${pkgver}"` del repositorio y `sha256sums`
+queda como `SKIP` hasta ejecutar `updpkgsums`. Detalle en
+[`arch/README.md`](arch/README.md).
+
+### Release automático
+
+`.github/workflows/release.yml` se dispara con etiquetas `v*`:
+
+1. Instala GTK4/libadwaita y Rust 1.95 en `ubuntu-latest`.
+2. Compila con `cargo build --release --locked`.
+3. Genera el `.deb` con `bash packaging/debian/build-deb.sh target/release dist`.
+4. Crea `dist/models-apk-<version>-x86_64-linux.tar.gz` con `apkstart`,
+   `apkstartd`, `apkstart-settings`, `LICENSE` y `README.md`.
+5. Sube los artefactos con `actions/upload-artifact` y publica el GitHub Release
+   con `softprops/action-gh-release` (`permissions: contents: write`).
+
+CI (`.github/workflows/ci.yml`) solo valida `fmt`, `clippy` y `test` en cada push
+y PR; no publica artefactos en cada push.
+
+Ninguno de los flujos firma los paquetes: el `.deb` y el tarball se publican sin
+firma GPG. El SDK de Android, el emulador y scrcpy no se empaquetan.

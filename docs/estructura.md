@@ -101,6 +101,10 @@ models-apk/
 | `src/ui.rs` | Sistema visual: CSS, `page`, `header`, `card`, `metric`, `pill`, `flow`, `brand_mark`. |
 | `src/gamepad.rs` | Probador visual: lector `js` no bloqueante, 16 ejes/16 botones, parser SVG mínimo y siluetas Xbox, Switch Pro, PS3, PS4 y PS5. |
 
+También hay `scripts/smoke-dbus.sh` (bus privado y D-Bus del daemon),
+`scripts/cold-boot.sh` (arranque en frío opcional), `packaging/debian/`,
+`packaging/arch/` y `packaging/gnome-shell-extension/`.
+
 La UI es **responsive**: `AdwBreakpointBin` colapsa la sidebar a overlay por
 debajo de 800 px, `AdwClamp` limita el contenido a 1120 px y `GtkFlowBox`
 reordena las tarjetas de 3 a 2 a 1 columna. Requiere libadwaita con features
@@ -124,6 +128,7 @@ apkstart stop <package>
 apkstart shared [--json] [--sync] [--open] [--enable on|off] [--dir RUTA]
 apkstart notifications [--json] [--list] [--enable on|off]
 apkstart usb [--json] [--attach VID:PID] [--detach VID:PID] [--clear] [--restart]
+apkstart network [--json] [--proxy URL|none] [--dns IP|none]
 apkstart settings
 apkstart export-log
 ```
@@ -157,8 +162,10 @@ probar otros perfiles de display sin tocar la configuración global.
 ### `window_state`
 
 `package PK, width, height, maximized, fullscreen, output, scale, updated_at`.
-Se usa para persistir tamaño/estado; scrcpy 5.0.1 no aplica width/height con
-`--flex-display`, así que la integración completa queda para el visor propio.
+Si hay width/height, el lanzamiento usa `--window-width/--window-height` sin
+`--flex-display` y con `--no-window-aspect-ratio-lock`. KWin reporta el tamaño
+cliente por D-Bus; Hyprland/Sway/X11 al colocar. La posición absoluta no se
+persiste en Wayland.
 
 ### `settings`
 
@@ -197,6 +204,8 @@ borrado sin leer todo el contenido en cada pasada.
 | `APKSTART_SHARED_GUEST_DIR` | `/sdcard/ApkStartShared` | carpeta en Android |
 | `APKSTART_SHARED_MAX_MB` | `256` | límite por archivo (0 = sin límite) |
 | `APKSTART_NOTIFICATIONS` | `true` | puente de notificaciones |
+| `APKSTART_HTTP_PROXY` | — | proxy HTTP del emulador (`-http-proxy`) |
+| `APKSTART_DNS_SERVER` | — | DNS del emulador (`-dns-server`) |
 | `APKSTART_USB_PASSTHROUGH` | — | lista `VID:PID,VID:PID` para el emulador |
 | `QEMU_AUDIO_IN_DRV` | `alsa` (si el micrófono está activo) | backend de entrada del emulador; `pa` falla en algunos hosts PipeWire |
 | `APKSTART_SCRCPY` | autodetectado | binario scrcpy |

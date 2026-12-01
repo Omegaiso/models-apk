@@ -1,8 +1,9 @@
 # Paquetes, CI y actualizaciones (Fase 2)
 
-> **Estado: diseño pendiente de implementación.** Nada de esta página está
-> publicado todavía. El repositorio será público y los artefactos se publicarán
-> en GitHub Releases.
+> **Estado: parcial (2026-12-01).** Ya existen `install.sh` de una línea,
+> `packaging/debian/build-deb.sh`, `packaging/arch/PKGBUILD`, CI y workflow de
+> release. Faltan publicar el primer release, el `.rpm`, firmas/checksums y el
+> actualizador dentro de la app.
 
 ## 1. Objetivos
 
@@ -169,9 +170,9 @@ apkstart update --yes        # sin confirmación (scripts/CI)
 
 - [ ] Hacer público el repositorio.
 - [ ] `packaging/ci/nfpm.yaml` + script de build.
-- [ ] `packaging/arch/PKGBUILD` + `.INSTALL`.
-- [ ] `install.sh` en la raíz con detección de distro y checksum.
-- [ ] `.github/workflows/release.yml` con test + matrix de paquetes.
+- [x] `packaging/arch/PKGBUILD` + `.INSTALL`.
+- [x] `install.sh` en la raíz (clona/compila e instala). Falta checksum de release.
+- [x] `.github/workflows/release.yml` con test + `.deb` + tarball. Falta matrix RPM.
 - [ ] `CHANGELOG.md` y notas de release.
 - [ ] `apkstart update --check` (cliente GitHub + semver).
 - [ ] Bloque de actualizaciones en la UI y ajuste persistido.

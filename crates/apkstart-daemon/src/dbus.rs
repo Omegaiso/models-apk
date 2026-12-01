@@ -70,6 +70,15 @@ impl Daemon {
         self.manager.stop_app(&package).await.map_err(failed)
     }
 
+    /// Guarda el estado de ventana reportado por el script KWin. `json` es un
+    /// string JSON con `{package,width,height,maximized,fullscreen,output,scale}`.
+    async fn set_window_state_json(&self, json: String) -> Result<(), fdo::Error> {
+        self.manager
+            .set_window_state_json(&json)
+            .await
+            .map_err(failed)
+    }
+
     /// Estado de la carpeta compartida como JSON de `SharedStatus`.
     async fn get_shared_status(&self) -> Result<String, fdo::Error> {
         let status = self.manager.shared_status().await.map_err(failed)?;

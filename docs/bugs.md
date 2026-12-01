@@ -153,11 +153,11 @@ el PID muerto y el siguiente `launch` crea un display nuevo.
 
 | Área | Estado | Detalle |
 |---|---|---|
-| Foco/posición multi-monitor | **Resuelto salvo GNOME Wayland** | KWin (KDE Wayland/X11), Hyprland, Sway y X11 centran y enfocan sin redimensionar. GNOME Wayland no tiene API externa y queda como no-op. |
+| Foco/posición multi-monitor | **Resuelto; GNOME vía extensión** | KWin, Hyprland, Sway y X11 centran y enfocan sin redimensionar. GNOME Wayland usa la extensión `packaging/gnome-shell-extension`. |
 | Iconos adaptativos | **Resuelto (bitmap y vector)** | Densidad máxima, composición adaptive y render de foreground VectorDrawable con grupos, clip-paths y gradientes lineales/radiales. Un vector no soportado cae al PNG con inicial. |
-| Red | **Parcial** | NAT de slirp; LAN/mDNS/Chromecast no transparentes. Proxy/DNS/puertos avanzados, Fase 4. |
+| Red | **Parcial** | NAT de slirp; proxy HTTP y DNS básicos ya configurables. LAN/mDNS/Chromecast, VPN y puertos avanzados siguen pendientes. |
 | Periféricos | **Parcial** | Audio/portapapeles funcionan. Cámara verificada. Gamepad visual y UHID dentro de Android verificados con 8BitDo; falta prueba audible formal del micrófono y prueba en un juego. |
-| Persistencia de ventana | **Parcial** | `window_state` existe, pero scrcpy 5.0.1 rechaza `--window-width/height` con `--flex-display`; tamaño/posición quedan para el visor propio (Fase 3). |
+| Persistencia de ventana | **Parcial** | Se guarda el tamaño cliente y se aplica al reabrir sin flex-display; la captura KWin dura 5 min por ventana y la posición absoluta no se guarda en Wayland. |
 | Activity principal | **Resuelto** | Se prefiere activity declarada con MAIN+LAUNCHER y, si solo hay alias, su `targetActivity`. F-Droid pasa de `IconActivity` a `MainActivity`. |
 | Sesiones tras reiniciar el daemon | **Resuelto** | Tabla `sessions` v3, `KillMode=process` y adopción por `/proc/<pid>/cmdline` (scrcpy + serial + package). Verificado reiniciando el daemon con scrcpy vivo. |
 | Micrófono del host | **Parcial** | El flag `-allow-host-audio` y `QEMU_AUDIO_IN_DRV=alsa` están puestos; el backend `pa` del emulador falla con PipeWire y falta una prueba audible formal. |

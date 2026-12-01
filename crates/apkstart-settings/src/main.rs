@@ -297,7 +297,7 @@ fn build_ui(app: &adw::Application) {
     let home = build_home(&tx, &nav);
     let apps_page = build_apps(&tx, &window);
     let resources_page = build_resources(&tx);
-    let network = build_network();
+    let network = build_network(&tx);
     let peripherals_page = build_peripherals(&tx, &window);
     let integration_page = build_integration(&tx);
     let diagnostics_page = build_diagnostics(&tx);
@@ -995,15 +995,20 @@ fn fill_resources(page: &ResourcesPage, report: &ResourceReport) {
     }
 }
 
-fn build_network() -> gtk::Widget {
+fn build_network(tx: &Sender<Msg>) -> gtk::Widget {
+    let config = apkstart_core::Config::load().unwrap_or_default();
+
     let body = ui::page_body();
-    let head = ui::header("NETWORK", "Red", "NAT del host · slirp · sin root");
+    let head = ui::header(
+        "NETWORK",
+        "Red",
+        "Proxy HTTP y DNS del emulador · NAT del host",
+    );
     ui::set_pill(&head.pill, "NAT", "ok");
     body.append(&head.root);
 
-    let proxy = std::env::var("http_proxy")
-        .or_else(|_| std::env::var("HTTP_PROXY"))
-        .unwrap_or_else(|_| "no definido".to_string());
+    let proxy_value = config.http_proxy.as_deref().unwrap_or("heredado (NAT)");
+    let dns_value = config.dns_server.as_deref().unwrap_or("heredado (NAT)");
 
     let grid = ui::flow(2, 300);
     ui::flow_add(
@@ -1019,9 +1024,9 @@ fn build_network() -> gtk::Widget {
     ui::flow_add(
         &grid,
         &ui::info_card(
-            "PROXY DEL HOST",
-            &proxy,
-            "Se hereda a través del NAT si está definido.",
+            "PROXY HTTP",
+            proxy_value,
+            "Proxy explícito del emulador (-http-proxy); vacío = heredar NAT.",
             None,
         ),
         300,
@@ -1030,8 +1035,8 @@ fn build_network() -> gtk::Widget {
         &grid,
         &ui::info_card(
             "DNS",
-            "systemd-resolved",
-            "El guest resuelve a través del host.",
+            dns_value,
+            "Servidor DNS del emulador (-dns-server); vacío = heredar del host.",
             None,
         ),
         300,
@@ -1041,15 +1046,63 @@ fn build_network() -> gtk::Widget {
         &ui::info_card(
             "LIMITACIONES",
             "LAN y mDNS",
-            "Chromecast y descubrimiento local no son transparentes. Proxy/DNS/puertos avanzados: Fase 4.",
+            "Chromecast y descubrimiento local no son transparentes. VPN/puertos: fuera del MVP.",
             Some(("fase 4", "warn")),
         ),
         300,
     );
     body.append(&grid);
-    body.append(&ui::note(
-        "La VPN/proxy del host se aplica porque el tráfico sale por el host. No hay modo bridge en el MVP.",
+
+    body.append(&ui::section("Proxy y DNS"));
+    let controls = adw::PreferencesGroup::new();
+    controls.set_title("Red del emulador");
+    controls.set_description(Some(
+        "Se guarda en ~/.config/apkstart/config.toml y se aplica al reiniciar Android.",
     ));
+
+    let proxy_row = adw::EntryRow::new();
+    proxy_row.set_title("Proxy HTTP");
+    proxy_row.set_tooltip_text(Some(
+        "Ejemplo: http://localhost:8080 · vacío = NAT del host",
+    ));
+    proxy_row.set_text(config.http_proxy.as_deref().unwrap_or(""));
+    let dns_row = adw::EntryRow::new();
+    dns_row.set_title("Servidor DNS");
+    dns_row.set_tooltip_text(Some("Ejemplo: 1.1.1.1 · vacío = DNS del host"));
+    dns_row.set_text(config.dns_server.as_deref().unwrap_or(""));
+
+    controls.add(&proxy_row);
+    controls.add(&dns_row);
+    body.append(&controls);
+
+    let save = gtk::Button::with_label("Guardar");
+    save.add_css_class("suggested-action");
+    save.set_halign(gtk::Align::Start);
+    body.append(&save);
+    body.append(&ui::note(
+        "El cambio se aplica la próxima vez que arranque Android. La VPN/proxy del host se aplica cuando el tráfico sale por el host; no hay modo bridge en el MVP.",
+    ));
+
+    let tx_save = tx.clone();
+    save.connect_clicked(move |_| {
+        let proxy = proxy_row.text().trim().to_string();
+        let dns = dns_row.text().trim().to_string();
+        let proxy = if proxy.is_empty() {
+            "none".to_string()
+        } else {
+            proxy
+        };
+        let dns = if dns.is_empty() {
+            "none".to_string()
+        } else {
+            dns
+        };
+        spawn_action(
+            tx_save.clone(),
+            &["network", "--proxy", &proxy, "--dns", &dns],
+        );
+    });
+
     ui::page(&body)
 }
 

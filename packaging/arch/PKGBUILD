@@ -1,0 +1,83 @@
+# Maintainer: Omegaiso <Omegaiso@users.noreply.github.com>
+pkgname=models-apk
+pkgver=0.1.0
+pkgrel=1
+_tag="v${pkgver}"
+pkgdesc="Aplicaciones Android como aplicaciones nativas de Linux (GTK4/libadwaita)"
+arch=('x86_64')
+url="https://github.com/Omegaiso/models-apk"
+license=('MIT')
+depends=('gtk4' 'libadwaita' 'sqlite')
+makedepends=('cargo' 'rust')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/Omegaiso/models-apk/archive/refs/tags/${_tag}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgname-$pkgver"
+    export CARGO_TARGET_DIR="$srcdir/target"
+    cargo build --release --locked
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+
+    install -Dm755 "$srcdir/target/release/apkstart" "$pkgdir/usr/bin/apkstart"
+    install -Dm755 "$srcdir/target/release/apkstartd" "$pkgdir/usr/bin/apkstartd"
+    install -Dm755 "$srcdir/target/release/apkstart-settings" "$pkgdir/usr/bin/apkstart-settings"
+
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+    sed 's|@APKSTART_BIN@|/usr/bin/apkstart|g' \
+        packaging/desktop/io.github.apkstart.install.desktop.in \
+        > "$srcdir/io.github.apkstart.install.desktop"
+    install -Dm644 "$srcdir/io.github.apkstart.install.desktop" \
+        "$pkgdir/usr/share/applications/io.github.apkstart.install.desktop"
+
+    sed 's|@APKSTART_SETTINGS@|/usr/bin/apkstart-settings|g' \
+        packaging/desktop/apkstart-settings.desktop.in \
+        > "$srcdir/io.github.apkstart.Settings.desktop"
+    install -Dm644 "$srcdir/io.github.apkstart.Settings.desktop" \
+        "$pkgdir/usr/share/applications/io.github.apkstart.Settings.desktop"
+
+    sed 's|@APKSTARTD@|/usr/bin/apkstartd|g' \
+        packaging/systemd/apkstartd.service.in \
+        > "$srcdir/apkstartd.service"
+    install -Dm644 "$srcdir/apkstartd.service" \
+        "$pkgdir/usr/lib/systemd/user/apkstartd.service"
+
+    install -Dm644 packaging/dbus/org.apkstart.Manager1.service.in \
+        "$pkgdir/usr/share/dbus-1/services/org.apkstart.Manager1.service"
+
+    # Arch: las reglas udev de paquetes viven en /usr/lib.
+    install -Dm644 packaging/udev/99-apkstart-usb.rules \
+        "$pkgdir/usr/lib/udev/rules.d/99-apkstart-usb.rules"
+    install -Dm644 packaging/udev/99-apkstart-usb.rules \
+        "$pkgdir/usr/lib/models-apk/udev/99-apkstart-usb.rules"
+
+    install -Dm755 packaging/binfmt/install.sh \
+        "$pkgdir/usr/lib/models-apk/binfmt/install.sh"
+    install -Dm644 packaging/binfmt/models-apk.conf \
+        "$pkgdir/usr/lib/models-apk/binfmt/models-apk.conf"
+    install -Dm755 packaging/binfmt/uninstall.sh \
+        "$pkgdir/usr/lib/models-apk/binfmt/uninstall.sh"
+}
+
+post_install() {
+    # Registra ./app.apk. Un fallo no debe abortar la instalacion del paquete.
+    /usr/lib/models-apk/binfmt/install.sh /usr/bin/apkstart >/dev/null 2>&1 || true
+
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules >/dev/null 2>&1 || true
+        udevadm trigger --subsystem-match=usb >/dev/null 2>&1 || true
+    fi
+}
+
+pre_remove() {
+    /usr/lib/models-apk/binfmt/uninstall.sh >/dev/null 2>&1 || true
+}
+
+post_remove() {
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules >/dev/null 2>&1 || true
+    fi
+}

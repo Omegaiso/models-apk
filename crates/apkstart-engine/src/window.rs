@@ -16,6 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use apkstart_core::{Config, Db, WindowState};
 use serde_json::Value;
 use tokio::process::Command;
 use tokio::time::{sleep, timeout};
@@ -32,8 +33,13 @@ pub enum Compositor {
 
 /// Lanza en segundo plano el recentrado de la ventana de scrcpy en el monitor
 /// activo. No falla si faltan herramientas o el compositor no lo soporta.
-pub fn spawn_place_on_active_screen(package: String, title: String) {
+///
+/// Además, en los entornos soportados guarda best-effort el tamaño real de la
+/// ventana en `window_state` (Hyprland/Sway/X11 directamente; KWin a través de
+/// D-Bus `SetWindowStateJson` en el daemon).
+pub fn spawn_place_on_active_screen(config: &Config, package: String, title: String) {
     let app_id = apkstart_core::app_id(&package);
+    let db_path = config.db_path();
     let compositor = compositor_from_env();
     tracing::debug!(?compositor, %app_id, "recentrando ventana en el monitor activo");
     match compositor {
@@ -45,7 +51,7 @@ pub fn spawn_place_on_active_screen(package: String, title: String) {
                 return;
             };
             tokio::spawn(async move {
-                run_place(&qdbus, &app_id, &title).await;
+                run_place(&qdbus, &app_id, &title, &package).await;
             });
         }
         Compositor::Hyprland => {
@@ -53,21 +59,27 @@ pub fn spawn_place_on_active_screen(package: String, title: String) {
                 tracing::debug!("hyprctl no encontrado: se omite el recentrado");
                 return;
             }
-            tokio::spawn(async move { run_hyprland(&app_id, &title).await });
+            tokio::spawn(async move {
+                run_hyprland(&app_id, &title, &db_path, &package).await;
+            });
         }
         Compositor::Sway => {
             if find_in_path("swaymsg").is_none() {
                 tracing::debug!("swaymsg no encontrado: se omite el recentrado");
                 return;
             }
-            tokio::spawn(async move { run_sway(&app_id, &title).await });
+            tokio::spawn(async move {
+                run_sway(&app_id, &title, &db_path, &package).await;
+            });
         }
         Compositor::X11 => {
             if find_in_path("xdotool").is_none() {
                 tracing::debug!("xdotool no encontrado: se omite el recentrado");
                 return;
             }
-            tokio::spawn(async move { run_x11(&app_id, &title).await });
+            tokio::spawn(async move {
+                run_x11(&app_id, &title, &db_path, &package).await;
+            });
         }
         Compositor::GnomeWayland => {
             tracing::debug!("GNOME Wayland no permite mover ventanas externas; no-op");
@@ -129,8 +141,8 @@ pub fn detect_compositor(
     }
 }
 
-async fn run_place(qdbus: &Path, app_id: &str, title: &str) {
-    let script = build_place_script(app_id, title);
+async fn run_place(qdbus: &Path, app_id: &str, title: &str, package: &str) {
+    let script = build_place_script(app_id, title, package);
     let Some(path) = temp_script_path() else {
         tracing::warn!("no se pudo generar una ruta temporal para el script de KWin");
         return;
@@ -148,9 +160,9 @@ async fn run_place(qdbus: &Path, app_id: &str, title: &str) {
         return;
     };
 
-    // El script sondea la lista de ventanas hasta ~10 s; mantenlo cargado un
-    // poco más para cubrir el arranque de la ventana y luego descárgalo.
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    // El script sondea la lista de ventanas hasta ~10 s; se mantiene cargado
+    // 5 minutos para capturar también redimensionados posteriores del usuario.
+    tokio::time::sleep(Duration::from_secs(300)).await;
     unload_script(qdbus, id).await;
     let _ = tokio::fs::remove_file(&path).await;
 }
@@ -267,14 +279,47 @@ fn temp_script_path() -> Option<PathBuf> {
 
 const PLACE_SCRIPT_TEMPLATE: &str = r#"var targetClass = {APP_ID};
 var targetTitle = {TITLE};
+var targetPackage = {PACKAGE};
 var screen = workspace.activeScreen.geometry;
 var attempts = 0;
+var placedClient = null;
+var reportTimer = new QTimer();
+reportTimer.interval = 500;
+
 function matchWindow(c) {
   var rc = ""; var cap = "";
   try { rc = String(c.resourceClass); } catch (e) { rc = ""; }
   try { cap = String(c.caption); } catch (e) { cap = ""; }
   return rc === targetClass || (targetTitle.length > 0 && cap === targetTitle);
 }
+
+function reportState(c) {
+  // `clientGeometry` no incluye decoraciones; `--window-height` de scrcpy se
+  // refiere al área cliente. Si no existe, cae al frame completo.
+  var g = null;
+  try { g = c.clientGeometry; } catch (e) { g = null; }
+  if (!g) {
+    try { g = c.frameGeometry; } catch (e) { g = null; }
+  }
+  if (!g) { return; }
+  var max = false; var full = false;
+  try { max = !!c.maximized; } catch (e) {}
+  try { full = !!c.fullScreen; } catch (e) {}
+  var json = JSON.stringify({
+    package: targetPackage,
+    width: g.width,
+    height: g.height,
+    maximized: max,
+    fullscreen: full,
+    output: null,
+    scale: 1.0
+  });
+  try {
+    callDBus("org.apkstart.Manager1", "/org/apkstart/Manager1",
+             "org.apkstart.Manager1", "SetWindowStateJson", json);
+  } catch (e) {}
+}
+
 function placeOnce() {
   var list = workspace.windowList();
   for (var i = 0; i < list.length; i++) {
@@ -285,10 +330,25 @@ function placeOnce() {
     var ny = screen.y + Math.max(0, Math.floor((screen.height - fg.height) / 2));
     c.frameGeometry = { x: nx, y: ny, width: fg.width, height: fg.height };
     workspace.activeWindow = c;
+    if (placedClient !== c) {
+      placedClient = c;
+      try {
+        c.frameGeometryChanged.connect(function () {
+          reportTimer.stop();
+          reportTimer.start();
+        });
+      } catch (e) {}
+      reportState(c);
+    }
     return true;
   }
   return false;
 }
+
+reportTimer.timeout.connect(function () {
+  if (placedClient !== null) { reportState(placedClient); }
+});
+
 var timer = new QTimer();
 timer.interval = 250;
 timer.timeout.connect(function () {
@@ -300,12 +360,14 @@ placeOnce();
 "#;
 
 /// Genera el script JS de KWin. `app_id` es el `SDL_APP_ID` de la ventana
-/// (`io.github.apkstart.<pkg>`) y `title` el título de scrcpy; el script
-/// localiza la ventana por clase o por título.
-pub fn build_place_script(app_id: &str, title: &str) -> String {
+/// (`io.github.apkstart.<pkg>`), `title` el título de scrcpy y `package` el
+/// package Android (para reportar el estado por D-Bus). El script localiza la
+/// ventana por clase o por título, la centra y reporta su tamaño.
+pub fn build_place_script(app_id: &str, title: &str, package: &str) -> String {
     PLACE_SCRIPT_TEMPLATE
         .replace("{APP_ID}", &js_string_literal(app_id))
         .replace("{TITLE}", &js_string_literal(title))
+        .replace("{PACKAGE}", &js_string_literal(package))
 }
 
 /// Escapa una cadena como literal JS entre comillas dobles.
@@ -382,7 +444,28 @@ async fn run_status(program: &str, args: &[&str]) -> bool {
     .is_ok_and(|status| status.is_ok_and(|status| status.success()))
 }
 
-async fn run_hyprland(app_id: &str, title: &str) {
+/// Guarda best-effort el tamaño real de la ventana en `window_state`. Los
+/// errores se registran a nivel debug y nunca propagan: la captura de geometría
+/// es informativa y no debe interferir con el lanzamiento.
+fn save_window_state(db_path: &Path, package: &str, width: i64, height: i64) {
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let Ok(db) = Db::open(db_path) else {
+        tracing::debug!("no se pudo abrir la BD para guardar el estado de la ventana");
+        return;
+    };
+    let state = WindowState::new(package, width as u32, height as u32);
+    if let Err(error) = db.set_window_state(&state) {
+        tracing::debug!(
+            %error,
+            package = %package,
+            "no se pudo guardar el estado de la ventana (best-effort)"
+        );
+    }
+}
+
+async fn run_hyprland(app_id: &str, title: &str, db_path: &Path, package: &str) {
     for _ in 0..40 {
         let monitor = match run_output("hyprctl", &["-j", "monitors"]).await {
             Some(output) => parse_hypr_monitor(&output),
@@ -398,6 +481,7 @@ async fn run_hyprland(app_id: &str, title: &str) {
             if run_status("hyprctl", &["dispatch", "movewindowpixel", &move_arg]).await {
                 let focus_arg = format!("address:{}", client.address);
                 let _ = run_status("hyprctl", &["dispatch", "focuswindow", &focus_arg]).await;
+                save_window_state(db_path, package, client.width, client.height);
                 return;
             }
         }
@@ -462,7 +546,7 @@ fn hypr_client_from_value(client: &Value) -> Option<HyprClient> {
     })
 }
 
-async fn run_sway(app_id: &str, title: &str) {
+async fn run_sway(app_id: &str, title: &str, db_path: &Path, package: &str) {
     for _ in 0..40 {
         let monitor = match run_output("swaymsg", &["-t", "get_outputs", "-r"]).await {
             Some(output) => parse_sway_output(&output),
@@ -479,6 +563,7 @@ async fn run_sway(app_id: &str, title: &str) {
             let y = y.to_string();
             if run_status("swaymsg", &[&selector, "move", "position", &x, &y]).await {
                 let _ = run_status("swaymsg", &[&selector, "focus"]).await;
+                save_window_state(db_path, package, node.width, node.height);
                 return;
             }
         }
@@ -546,7 +631,7 @@ fn rect_from_value(value: &Value) -> Option<Rect> {
     })
 }
 
-async fn run_x11(app_id: &str, title: &str) {
+async fn run_x11(app_id: &str, title: &str, db_path: &Path, package: &str) {
     for _ in 0..40 {
         let monitor = match x11_active_monitor().await {
             Some(monitor) => monitor,
@@ -569,6 +654,7 @@ async fn run_x11(app_id: &str, title: &str) {
         let y = y.to_string();
         if run_status("xdotool", &["windowmove", &window, &x, &y]).await {
             let _ = run_status("xdotool", &["windowactivate", &window]).await;
+            save_window_state(db_path, package, width, height);
             return;
         }
         sleep(Duration::from_millis(250)).await;
@@ -723,19 +809,24 @@ mod tests {
 
     #[test]
     fn place_script_is_golden() {
-        let script = build_place_script("io.github.apkstart.example", "Mi App");
+        let script = build_place_script("io.github.apkstart.example", "Mi App", "org.example.app");
         assert!(script.contains("workspace.activeScreen.geometry"));
         assert!(script.contains("frameGeometry = {"));
         assert!(!script.contains("Qt.rect"));
         assert!(script.contains("var targetClass = \"io.github.apkstart.example\";"));
         assert!(script.contains("var targetTitle = \"Mi App\";"));
+        assert!(script.contains("var targetPackage = \"org.example.app\";"));
+        assert!(script.contains("SetWindowStateJson"));
+        assert!(script.contains("frameGeometryChanged.connect"));
+        assert!(script.contains("reportTimer.interval = 500"));
     }
 
     #[test]
     fn place_script_escapes_injected_values() {
-        let script = build_place_script(r#"pkg"x"#, "ti\\ttulo");
+        let script = build_place_script(r#"pkg"x"#, "ti\\ttulo", r#"org"example"#);
         assert!(script.contains(r#"var targetClass = "pkg\"x";"#));
         assert!(script.contains(r#"var targetTitle = "ti\\ttulo";"#));
+        assert!(script.contains(r#"var targetPackage = "org\"example";"#));
     }
 
     #[test]

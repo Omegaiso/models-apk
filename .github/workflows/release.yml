@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  release:
+    name: Compilar y publicar
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Dependencias del sistema (GTK4/libadwaita)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libssl-dev \
+            dpkg-dev
+
+      - name: Toolchain Rust 1.95
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95"
+
+      - name: Caché de Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Compilar release
+        run: cargo build --release --locked
+
+      - name: Generar paquete .deb
+        run: VERSION="${GITHUB_REF_NAME#v}" bash packaging/debian/build-deb.sh target/release dist
+
+      - name: Generar tarball portable
+        run: |
+          set -euo pipefail
+
+          version="${GITHUB_REF_NAME#v}"
+          name="models-apk-${version}-x86_64-linux"
+          staging="$RUNNER_TEMP/$name"
+
+          rm -rf "$staging"
+          mkdir -p "$staging"
+
+          install -m755 target/release/apkstart "$staging/apkstart"
+          install -m755 target/release/apkstartd "$staging/apkstartd"
+          install -m755 target/release/apkstart-settings "$staging/apkstart-settings"
+          install -m644 LICENSE README.md "$staging/"
+
+          mkdir -p dist
+          tar -C "$RUNNER_TEMP" -czf "dist/${name}.tar.gz" "$name"
+          rm -rf "$staging"
+          ls -l dist
+
+      - name: Subir artefactos de la ejecución
+        uses: actions/upload-artifact@v4
+        with:
+          name: models-apk-${{ github.ref_name }}
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Crear o actualizar el GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: models-apk ${{ github.ref_name }}
+          files: |
+            dist/*.deb
+            dist/*.tar.gz
+          generate_release_notes: true
+          fail_on_unmatched_files: true

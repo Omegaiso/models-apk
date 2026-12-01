@@ -1,0 +1,8 @@
+{
+  "uuid": "apkstart@omegai.github.io",
+  "name": "ApkStart Window Focus",
+  "description": "Centra y enfoca en el monitor activo las ventanas io.github.apkstart.* que abre scrcpy. Pensada para GNOME Wayland, donde el helper de apkstart-engine no puede mover ventanas externas.",
+  "shell-version": ["45", "46", "47", "48"],
+  "url": "https://github.com/Omegaiso/models-apk",
+  "version": 1
+}

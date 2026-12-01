@@ -40,6 +40,7 @@ cargo run -p apkstart-cli -- install --launch /ruta/app.apk
 cargo run -p apkstart-cli -- shared --sync
 cargo run -p apkstart-cli -- notifications --list
 cargo run -p apkstart-cli -- usb --json
+cargo run -p apkstart-cli -- network --json
 cargo run -p apkstart-daemon          # apkstartd en primer plano
 cargo run -p apkstart-settings        # UI GTK4
 ```
@@ -59,7 +60,9 @@ El binario es `apkstart` (paquete `apkstart-cli`). `cargo build` deja
 | Carpeta compartida | `crates/apkstart-engine/src/shared.rs`, `db.rs`, `manager.rs` |
 | Notificaciones | `crates/apkstart-engine/src/notifications.rs`, `apkstart-daemon/src/notifications.rs` |
 | USB host | `crates/apkstart-engine/src/usb.rs`, `emulator.rs`, `packaging/udev/` |
-| Foco multi-monitor | `crates/apkstart-engine/src/window.rs` |
+| Foco multi-monitor | `crates/apkstart-engine/src/window.rs`, `packaging/gnome-shell-extension/` |
+| Red básica | `config.rs`, `emulator.rs`, `cli/main.rs`, `settings/main.rs` |
+| Paquetes y CI | `packaging/debian/`, `packaging/arch/`, `.github/workflows/` |
 | install/sync compartido | `crates/apkstart-app/src/lib.rs` |
 | Daemon, D-Bus, sesiones | `crates/apkstart-daemon/src/` |
 | CLI y fallback | `crates/apkstart-cli/src/` |
@@ -221,6 +224,9 @@ APKSTART_TEST_ADAPTIVE_APK=~/.local/share/apkstart/cache/io.github.ukpratik.lant
 # Parser de notificaciones y carpeta compartida
 cargo test -p apkstart-engine
 cargo test -p apkstart-daemon
+bash scripts/smoke-dbus.sh
+# opcional, consume RAM:
+bash scripts/cold-boot.sh
 ```
 
 ## 8. Build de release

@@ -36,6 +36,9 @@ Sin Electron, sin Node y sin el escritorio Android.
 - **Carpeta compartida**: `~/ApkStartShared` ↔ `/sdcard/ApkStartShared` por ADB, con conflictos sin sobrescritura silenciosa.
 - **Notificaciones**: las apps registradas se reenvían al escritorio y se pueden abrir o descartar desde la notificación.
 - **USB host**: pasa un dispositivo USB concreto al emulador (`-usb-passthrough`); requiere reiniciar Android.
+- **Red básica**: proxy HTTP y DNS configurables con `apkstart network`.
+- **Ventana persistente**: guarda el tamaño cliente y lo reaplica al reabrir (sin flex-display).
+- **GNOME Wayland**: extensión de GNOME Shell para centrar/enfocar las ventanas.
 
 ## Capturas
 

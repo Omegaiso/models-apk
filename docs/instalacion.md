@@ -191,6 +191,8 @@ shared_dir = "~/ApkStartShared"
 shared_guest_dir = "/sdcard/ApkStartShared"
 shared_max_mb = 256
 notifications_enabled = true
+# http_proxy = "http://localhost:8080"
+# dns_server = "1.1.1.1"
 
 # [[usb_passthrough]]
 # vendor_id = "2dc8"
@@ -199,7 +201,18 @@ notifications_enabled = true
 # port = "1.4.1.4"
 ```
 
-## 5.1. Carpeta compartida, notificaciones y USB
+## 5.1. Red, carpeta compartida, notificaciones y USB
+
+**Red básica.** Proxy HTTP y DNS del emulador:
+
+```bash
+apkstart network --json
+apkstart network --proxy http://localhost:8080 --dns 1.1.1.1
+apkstart network --proxy none --dns none
+```
+
+Los flags se aplican al arrancar Android (`-http-proxy`, `-dns-server`). La VPN,
+puertos y LAN/mDNS avanzados siguen fuera del MVP.
 
 **Carpeta compartida.** El daemon sincroniza `~/ApkStartShared` con
 `/sdcard/ApkStartShared` cada 5 s usando ADB:
@@ -243,6 +256,33 @@ con anterioridad, ejecuta `sudo packaging/install.sh` o copia la regla y
 `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb`.
 El host pierde el dispositivo mientras está pasado a Android y hace falta
 reiniciar el runtime para aplicar cambios.
+
+**GNOME Wayland.** GNOME no permite mover ventanas externas. Instala la extensión
+una vez por usuario:
+
+```bash
+bash packaging/gnome-shell-extension/install.sh
+gnome-extensions enable apkstart@omegai.github.io
+```
+
+En Wayland hay que cerrar sesión y volver a entrar para que GNOME Shell cargue la
+extensión. En KDE, Hyprland, Sway y X11 no hace falta.
+
+## 5.2. Paquetes de distribución
+
+El release de GitHub genera un `.deb` y un tarball portable. Para construirlos
+localmente:
+
+```bash
+cargo build --release --locked
+bash packaging/debian/build-deb.sh
+# Arch:
+cd packaging/arch && makepkg -si
+```
+
+El `.deb` instala binarios, `.desktop`, systemd/D-Bus, la regla udev y binfmt;
+el `postinst` registra binfmt y recarga udev. Los paquetes no están firmados
+todavía.
 
 ## 6. `./app.apk` y doble clic
 
@@ -299,7 +339,7 @@ Los paquetes de distro deben ejecutar el hook de binfmt en `postinst` y
 | Ventana negra al abrir una app | Bug abierto (display virtual / carrera de sesión) | Cerrar la ventana y reabrir; ver [bugs.md](bugs.md#ventana-negra-al-abrir-una-app). |
 | `./app.apk: permiso denegado` | binfmt sin registrar o sin `chmod +x` | `sudo packaging/install.sh`; `chmod +x`. |
 | Sin audio | PipeWire/PulseAudio o sesión muda | Probar `apkstart doctor`; revisar el log de scrcpy; comprobar el mezclador. |
-| La ventana se abre en otro monitor | Composición/ventana aún sin mapear | En KDE, Hyprland, Sway y X11 el helper la recentra; en GNOME Wayland no hay API externa y hay que moverla a mano. |
+| La ventana se abre en otro monitor | Composición/ventana aún sin mapear | En KDE, Hyprland, Sway y X11 el helper la recentra; en GNOME Wayland instala la extensión de `packaging/gnome-shell-extension`. |
 | La cámara sale negra | Webcam no seleccionada o en uso | `apkstart peripherals --camera-back webcam0` y `runtime restart`. |
 | El micrófono no captura | Backend de audio del emulador | Revisar `QEMU_AUDIO_IN_DRV=alsa`; probar otra fuente en PipeWire. |
 | El gamepad no aparece | UHID o mando no visible | Android 12+; conectar antes de abrir la app; usa **Probar mando**. |

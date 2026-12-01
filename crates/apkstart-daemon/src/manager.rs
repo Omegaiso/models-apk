@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use apkstart_app::SyncReport;
-use apkstart_core::{App, Config, Db, RuntimeStatus, SessionRecord, now_unix};
+use apkstart_core::{App, Config, Db, RuntimeStatus, SessionRecord, WindowState, now_unix};
 use apkstart_engine::{
     Adb, AndroidEmulator, ScrcpyOptions, ScrcpySession, SharedFolder, SharedStatus,
     SharedSyncReport,
@@ -186,16 +186,22 @@ impl Manager {
         }
 
         // Título de ventana: label registrado; si no hay registro, el package.
-        let title = match Db::open(&config.db_path()) {
-            Ok(db) => db
-                .get_app(package)
-                .ok()
-                .flatten()
-                .map(|app| app.label)
-                .unwrap_or_else(|| package.to_string()),
+        // También se lee el estado de ventana guardado para reabrir con el
+        // mismo tamaño (si existe y tiene dimensiones útiles).
+        let (title, window_state) = match Db::open(&config.db_path()) {
+            Ok(db) => {
+                let title = db
+                    .get_app(package)
+                    .ok()
+                    .flatten()
+                    .map(|app| app.label)
+                    .unwrap_or_else(|| package.to_string());
+                let window_state = db.get_window_state(package).unwrap_or(None);
+                (title, window_state)
+            }
             Err(error) => {
                 tracing::warn!(%error, "no se pudo leer la base de datos");
-                package.to_string()
+                (package.to_string(), None)
             }
         };
 
@@ -211,7 +217,14 @@ impl Manager {
         };
         let adb_serial = adb.serial().to_string();
 
-        let options = ScrcpyOptions::from_config(&config, package, title);
+        let mut options = ScrcpyOptions::from_config(&config, package, title);
+        if let Some(state) = window_state
+            && state.width > 0
+            && state.height > 0
+        {
+            options.window_width = Some(state.width);
+            options.window_height = Some(state.height);
+        }
 
         let mut session = ScrcpySession::spawn(&config, &adb_serial, &options)
             .await
@@ -265,6 +278,16 @@ impl Manager {
         }
         self.delete_session_record(package);
         Ok(was_alive)
+    }
+
+    /// Guarda el estado de ventana reportado por el script KWin (JSON vía
+    /// D-Bus). Best-effort: los errores se devuelven como `Err` para que el
+    /// D-Bus los mapee, pero no derriban nada.
+    pub async fn set_window_state_json(&self, json: &str) -> Result<(), String> {
+        let state = parse_window_state_json(json)?;
+        let db = Db::open(&self.config.db_path()).map_err(|error| error.to_string())?;
+        db.set_window_state(&state)
+            .map_err(|error| error.to_string())
     }
 
     /// Elimina sesiones cuyo proceso scrcpy ya no existe (ventana cerrada a mano).
@@ -419,6 +442,58 @@ fn parse_scrcpy_cmdline(cmdline: &str) -> ScrcpyCmdline {
     ScrcpyCmdline { serial, package }
 }
 
+/// Convierte el JSON `{package,width,height,maximized,fullscreen,output,scale}`
+/// emitido por el script KWin en un `WindowState`. Los campos numéricos y
+/// booleanos faltantes caen a valores por defecto; `output` es opcional y
+/// `updated_at` se fija al instante actual.
+fn parse_window_state_json(json: &str) -> Result<WindowState, String> {
+    let value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|error| format!("JSON de estado de ventana inválido: {error}"))?;
+    let package = value
+        .get("package")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "falta el campo package".to_string())?
+        .to_string();
+    let width = value
+        .get("width")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as u32;
+    let height = value
+        .get("height")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as u32;
+    if width == 0 && height == 0 {
+        return Err("tamaño de ventana vacío".to_string());
+    }
+    let maximized = value
+        .get("maximized")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let fullscreen = value
+        .get("fullscreen")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let output = value
+        .get("output")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let scale = value
+        .get("scale")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(1.0);
+
+    Ok(WindowState {
+        package,
+        width,
+        height,
+        maximized,
+        fullscreen,
+        output,
+        scale,
+        updated_at: now_unix(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,5 +544,36 @@ mod tests {
     fn cmdline_matches_without_package_ignores_start_app() {
         let cmdline = "scrcpy -s emulator-5556 --start-app=org.foo";
         assert!(cmdline_matches(cmdline, "emulator-5556", None));
+    }
+
+    #[test]
+    fn parses_window_state_json_full() {
+        let json = r#"{"package":"org.foo.bar","width":720,"height":1280,"maximized":true,"fullscreen":false,"output":"DP-1","scale":1.5}"#;
+        let state = parse_window_state_json(json).unwrap();
+        assert_eq!(state.package, "org.foo.bar");
+        assert_eq!(state.width, 720);
+        assert_eq!(state.height, 1280);
+        assert!(state.maximized);
+        assert!(!state.fullscreen);
+        assert_eq!(state.output.as_deref(), Some("DP-1"));
+        assert_eq!(state.scale, 1.5);
+        assert!(state.updated_at > 0);
+    }
+
+    #[test]
+    fn parses_window_state_json_defaults_missing_fields() {
+        let json = r#"{"package":"org.foo.bar","width":552,"height":984,"maximized":false,"fullscreen":false,"output":null,"scale":1.0}"#;
+        let state = parse_window_state_json(json).unwrap();
+        assert_eq!(state.output, None);
+        assert_eq!(state.scale, 1.0);
+        assert!(!state.maximized);
+        assert!(!state.fullscreen);
+    }
+
+    #[test]
+    fn rejects_window_state_json_missing_package_or_size() {
+        assert!(parse_window_state_json(r#"{"width":720,"height":1280}"#).is_err());
+        assert!(parse_window_state_json(r#"{"package":"org.foo"}"#).is_err());
+        assert!(parse_window_state_json("basura").is_err());
     }
 }

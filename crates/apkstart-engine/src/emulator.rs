@@ -308,6 +308,8 @@ impl AndroidEmulator {
             command.arg("-usb-passthrough").arg(device.emulator_arg());
         }
 
+        command.args(network_args(&self.config));
+
         let mut child = command
             .spawn()
             .map_err(|error| Error::Emulator(format!("no se pudo lanzar el emulador: {error}")))?;
@@ -389,4 +391,77 @@ fn log_tail(path: &Path, lines: usize) -> String {
     let all = text.lines().collect::<Vec<_>>();
     let start = all.len().saturating_sub(lines);
     all[start..].join("\n")
+}
+
+/// Valor de red limpio para pasar al emulador: vacío o `"none"` = sin flag.
+fn network_value(value: Option<&str>) -> Option<&str> {
+    let value = value?.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("none") {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+/// Flags `-http-proxy` / `-dns-server` según la configuración.
+fn network_args(config: &Config) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(proxy) = network_value(config.http_proxy.as_deref()) {
+        args.push("-http-proxy".to_string());
+        args.push(proxy.to_string());
+    }
+    if let Some(dns) = network_value(config.dns_server.as_deref()) {
+        args.push("-dns-server".to_string());
+        args.push(dns.to_string());
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_args_are_empty_when_unset() {
+        let config = Config::default();
+        assert!(network_args(&config).is_empty());
+    }
+
+    #[test]
+    fn network_args_build_proxy_and_dns_flags() {
+        let config = Config {
+            http_proxy: Some("http://localhost:8080".to_string()),
+            dns_server: Some("1.1.1.1".to_string()),
+            ..Config::default()
+        };
+        assert_eq!(
+            network_args(&config),
+            vec![
+                "-http-proxy".to_string(),
+                "http://localhost:8080".to_string(),
+                "-dns-server".to_string(),
+                "1.1.1.1".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn network_args_skip_blank_and_none() {
+        let mut config = Config {
+            http_proxy: Some("   ".to_string()),
+            dns_server: Some("none".to_string()),
+            ..Config::default()
+        };
+        assert!(network_args(&config).is_empty());
+
+        config.http_proxy = Some("http://localhost:8080".to_string());
+        config.dns_server = Some("NONE".to_string());
+        assert_eq!(
+            network_args(&config),
+            vec![
+                "-http-proxy".to_string(),
+                "http://localhost:8080".to_string(),
+            ]
+        );
+    }
 }

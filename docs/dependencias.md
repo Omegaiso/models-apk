@@ -77,6 +77,8 @@ arrastra su propio parser; no se reimplementa AXML.
 | Mando Linux input | `/dev/input/*` | Opcional | Reenvío UHID con scrcpy. |
 | `udev` + `udevadm` | — | Para USB host | Regla `99-apkstart-usb.rules` (uaccess) y recarga de reglas. |
 | `hyprctl` / `swaymsg` / `xdotool` + `xrandr` | — | Opcional | Recentrado multi-monitor según compositor. |
+| GNOME Shell | 45+ | Opcional | Extensión `packaging/gnome-shell-extension` para GNOME Wayland. |
+| `dpkg-dev` / `makepkg` | — | Solo empaquetar | Generar `.deb` y paquete Arch. |
 
 El emulador incluye QEMU; **no** se instala QEMU del sistema. El SDK y la imagen
 de Google no se redistribuyen: cada usuario los descarga y acepta sus licencias.

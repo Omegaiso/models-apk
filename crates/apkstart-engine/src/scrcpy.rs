@@ -19,6 +19,13 @@ pub struct ScrcpyOptions {
     pub dpi: u32,
     #[serde(default)]
     pub gamepad_uhid: bool,
+    /// Tamaño de la ventana del host (no del display virtual). Si ambos son
+    /// `Some(> 0)`, scrcpy arranca sin `--flex-display` y con
+    /// `--window-width/--window-height`.
+    #[serde(default)]
+    pub window_width: Option<u32>,
+    #[serde(default)]
+    pub window_height: Option<u32>,
 }
 
 impl ScrcpyOptions {
@@ -34,11 +41,29 @@ impl ScrcpyOptions {
             height: config.display_height,
             dpi: config.display_dpi,
             gamepad_uhid: config.gamepad_uhid,
+            window_width: None,
+            window_height: None,
         }
     }
 
     pub fn display_spec(&self) -> String {
         format!("{}x{}/{}", self.width, self.height, self.dpi)
+    }
+}
+
+/// Argumentos de ventana del host para scrcpy.
+///
+/// scrcpy 5.0.1 rechaza `--window-width/--window-height` junto a
+/// `--flex-display`, así que hay dos modos excluyentes: si hay un tamaño de
+/// ventana guardado se aplica sin flex; si no, se conserva el modo flexible.
+fn window_args(options: &ScrcpyOptions) -> Vec<String> {
+    match (options.window_width, options.window_height) {
+        (Some(width), Some(height)) if width > 0 && height > 0 => vec![
+            format!("--window-width={width}"),
+            format!("--window-height={height}"),
+            "--no-window-aspect-ratio-lock".to_string(),
+        ],
+        _ => vec!["--flex-display".to_string()],
     }
 }
 
@@ -75,7 +100,7 @@ impl ScrcpySession {
             .arg(adb_serial)
             .arg(format!("--new-display={}", options.display_spec()))
             .arg(format!("--start-app={}", options.package))
-            .arg("--flex-display")
+            .args(window_args(options))
             .arg("--display-ime-policy=local")
             .arg("--keep-active")
             .arg("--no-vd-system-decorations")
@@ -133,8 +158,13 @@ impl ScrcpySession {
         }
 
         // Best-effort: en KDE Wayland, recentra y enfoca la ventana en el
-        // monitor activo. Fuera de KDE o sin qdbus no hace nada.
-        crate::window::spawn_place_on_active_screen(options.package.clone(), options.title.clone());
+        // monitor activo. Fuera de KDE o sin qdbus no hace nada. También intenta
+        // guardar el tamaño real de la ventana para reabrirlo la próxima vez.
+        crate::window::spawn_place_on_active_screen(
+            config,
+            options.package.clone(),
+            options.title.clone(),
+        );
 
         Ok(Self::Child { child, log_path })
     }
@@ -237,5 +267,52 @@ mod tests {
     #[test]
     fn process_alive_rejects_zero() {
         assert!(!process_alive(0));
+    }
+
+    fn options() -> ScrcpyOptions {
+        ScrcpyOptions {
+            package: "org.example.app".to_string(),
+            title: "Mi App".to_string(),
+            width: 552,
+            height: 984,
+            dpi: 215,
+            gamepad_uhid: false,
+            window_width: None,
+            window_height: None,
+        }
+    }
+
+    #[test]
+    fn window_args_uses_flex_display_without_saved_size() {
+        let args = window_args(&options());
+        assert_eq!(args, vec!["--flex-display".to_string()]);
+    }
+
+    #[test]
+    fn window_args_applies_saved_size_without_flex_display() {
+        let mut opts = options();
+        opts.window_width = Some(720);
+        opts.window_height = Some(1280);
+        let args = window_args(&opts);
+        assert_eq!(
+            args,
+            vec![
+                "--window-width=720".to_string(),
+                "--window-height=1280".to_string(),
+                "--no-window-aspect-ratio-lock".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn window_args_ignores_zero_or_partial_saved_size() {
+        let mut opts = options();
+        opts.window_width = Some(0);
+        opts.window_height = Some(1280);
+        assert_eq!(window_args(&opts), vec!["--flex-display".to_string()]);
+
+        opts.window_width = Some(720);
+        opts.window_height = None;
+        assert_eq!(window_args(&opts), vec!["--flex-display".to_string()]);
     }
 }

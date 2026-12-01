@@ -6,6 +6,7 @@
 //! no están en el entorno, se deducen de los sockets de la sesión.
 
 use std::fs;
+use std::path::PathBuf;
 
 use tokio::process::Command;
 
@@ -20,6 +21,46 @@ pub(crate) fn apply(command: &mut Command) {
     {
         command.env("WAYLAND_DISPLAY", display);
     }
+    if missing("XAUTHORITY")
+        && let Some(path) = xauthority()
+    {
+        command.env("XAUTHORITY", path);
+    }
+}
+
+/// Busca el `xauth_*` que KWin/XWayland deja en el runtime del usuario.
+/// Sin `XAUTHORITY`, el emulador arranca `DISPLAY=:0` pero EGL falla con
+/// “Authorization required”.
+fn xauthority() -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let uid = unsafe { libc::getuid() };
+            Some(PathBuf::from(format!("/run/user/{uid}")))
+        })?;
+    xauthority_in(&runtime)
+}
+
+fn xauthority_in(runtime: &std::path::Path) -> Option<PathBuf> {
+    let mut candidates = fs::read_dir(runtime)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("xauth_") {
+                let path = entry.path();
+                let modified = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|metadata| metadata.modified().ok());
+                Some((modified, path))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|(modified, _)| *modified);
+    candidates.pop().map(|(_, path)| path)
 }
 
 fn missing(name: &str) -> bool {
@@ -74,5 +115,26 @@ mod tests {
         assert_eq!(x11_number("X12"), Some(12));
         assert_eq!(x11_number("X0-lock"), None);
         assert_eq!(x11_number("wayland-1"), None);
+    }
+
+    #[test]
+    fn finds_xauthority_in_runtime_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("xauth_old"), b"old").unwrap();
+        fs::write(dir.path().join("xauth_new"), b"new").unwrap();
+        fs::write(dir.path().join("wayland-1"), b"").unwrap();
+        let path = xauthority_in(dir.path()).unwrap();
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("xauth_")
+        );
+    }
+
+    #[test]
+    fn missing_xauthority_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(xauthority_in(dir.path()).is_none());
     }
 }

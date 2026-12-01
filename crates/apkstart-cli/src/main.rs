@@ -160,6 +160,18 @@ enum Command {
         #[arg(long)]
         restart: bool,
     },
+    /// Configura el proxy HTTP y el servidor DNS del emulador.
+    Network {
+        /// Salida JSON.
+        #[arg(long)]
+        json: bool,
+        /// Proxy HTTP, por ejemplo http://localhost:8080 (usa `none` para quitar).
+        #[arg(long)]
+        proxy: Option<String>,
+        /// Servidor DNS, por ejemplo 1.1.1.1 (usa `none` para quitar).
+        #[arg(long)]
+        dns: Option<String>,
+    },
     /// Muestra la ruta de configuración y el estado de la UI de ajustes.
     Settings,
     /// Exporta logs y diagnóstico a un directorio.
@@ -249,6 +261,7 @@ async fn run(cli: Cli) -> Result<()> {
             clear,
             restart,
         } => usb(&config, json, attach, detach, clear, restart).await,
+        Command::Network { json, proxy, dns } => network(&config, json, proxy, dns).await,
         Command::Settings => settings(&config),
         Command::ExportLog => export_log(&config).await,
     }
@@ -777,6 +790,8 @@ async fn launch(
         height,
         dpi: dpi.unwrap_or(config.display_dpi),
         gamepad_uhid: config.gamepad_uhid,
+        window_width: None,
+        window_height: None,
     };
     let session = ScrcpySession::spawn(config, adb.serial(), &options)
         .await
@@ -1537,6 +1552,82 @@ async fn usb(
     Ok(())
 }
 
+async fn network(
+    config: &Config,
+    json: bool,
+    proxy: Option<String>,
+    dns: Option<String>,
+) -> Result<()> {
+    let mut config = config.clone();
+    let mut changed = false;
+    if let Some(value) = proxy {
+        config.http_proxy = normalize_network_cli(&value);
+        changed = true;
+    }
+    if let Some(value) = dns {
+        config.dns_server = normalize_network_cli(&value);
+        changed = true;
+    }
+    if changed {
+        config
+            .save_network_settings()
+            .context("guardando ajustes de red")?;
+    }
+
+    let running = AndroidEmulator::new(config.clone()).is_online().await;
+    let nat_inherited = config.http_proxy.is_none() && config.dns_server.is_none();
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "http_proxy": config.http_proxy,
+                "dns_server": config.dns_server,
+                "runtime_running": running,
+                "nat_inherited": nat_inherited,
+                "config_path": Config::config_path().display().to_string(),
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!("Red");
+    println!(
+        "  Proxy HTTP: {}",
+        config.http_proxy.as_deref().unwrap_or("heredado del host")
+    );
+    println!(
+        "  DNS:        {}",
+        config.dns_server.as_deref().unwrap_or("heredado del host")
+    );
+    println!(
+        "  Runtime:    {}",
+        if running { "en ejecución" } else { "detenido" }
+    );
+    println!(
+        "  NAT:        {}",
+        if nat_inherited {
+            "heredado del host"
+        } else {
+            "con proxy/DNS configurados"
+        }
+    );
+    if changed {
+        println!();
+        println!("Ajustes guardados. Se aplican al reiniciar Android.");
+    }
+    Ok(())
+}
+
+fn normalize_network_cli(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 fn parse_toggle(value: &str) -> Result<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" | "si" | "sí" => Ok(true),
@@ -1812,5 +1903,42 @@ mod tests {
         assert_eq!(normalize_camera_mode("Emulada"), "emulated");
         assert_eq!(normalize_camera_mode("ninguna"), "none");
         assert_eq!(normalize_camera_mode("webcam1"), "webcam1");
+    }
+
+    #[test]
+    fn cli_parses_network() {
+        let cli = Cli::try_parse_from([
+            "apkstart",
+            "network",
+            "--json",
+            "--proxy",
+            "http://localhost:8080",
+            "--dns",
+            "1.1.1.1",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Network { json, proxy, dns } => {
+                assert!(json);
+                assert_eq!(proxy.as_deref(), Some("http://localhost:8080"));
+                assert_eq!(dns.as_deref(), Some("1.1.1.1"));
+            }
+            _ => panic!("comando inesperado"),
+        }
+    }
+
+    #[test]
+    fn normalizes_network_cli_values() {
+        assert_eq!(normalize_network_cli(""), None);
+        assert_eq!(normalize_network_cli("  none  "), None);
+        assert_eq!(normalize_network_cli("NONE"), None);
+        assert_eq!(
+            normalize_network_cli("http://localhost:8080"),
+            Some("http://localhost:8080".to_string())
+        );
+        assert_eq!(
+            normalize_network_cli(" 1.1.1.1 "),
+            Some("1.1.1.1".to_string())
+        );
     }
 }

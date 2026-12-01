@@ -137,13 +137,18 @@ sequenceDiagram
 3. Si no hay sesión, serializa el arranque del runtime con `operation` y crea
    `ScrcpyOptions` con:
    - display `552x984/215` (411 dp, ancho de Pixel 6);
-   - `--flex-display` para que el display siga el tamaño de la ventana;
+   - `--flex-display` si no hay tamaño guardado; si `window_state` tiene
+     width/height, en su lugar usa `--window-width/--window-height` y
+     `--no-window-aspect-ratio-lock` (scrcpy 5.0.1 rechaza width/height junto a
+     flex-display);
    - `--start-app=<package>`, `--display-ime-policy=local`, `--keep-active`,
      `--no-vd-system-decorations`, 60 fps y 8 Mbps;
    - `SDL_APP_ID=io.github.apkstart.<package>`.
 4. scrcpy crea un display virtual nuevo, arranca la app en él y abre una ventana
-   SDL3/Wayland. `window.rs` mueve la ventana al monitor activo y la enfoca en
-   KDE Wayland mediante un script KWin efímero.
+   SDL3/Wayland. `window.rs` mueve la ventana al monitor activo, la enfoca y
+   guarda su tamaño cliente en `window_state`: KWin por D-Bus, Hyprland/Sway/X11
+   con sus herramientas. En GNOME Wayland hace falta la extensión
+   `packaging/gnome-shell-extension`.
 5. `Manager` guarda el `Child` de scrcpy, persiste `sessions` (v3) y devuelve su
    PID. Al reiniciar el daemon, `recover_sessions()` adopta los PIDs vivos.
 
@@ -347,9 +352,11 @@ por ruta.
 - **Adopción de sesiones:** funciona en el mismo host y serial; si el daemon se
   reinicia con `KillMode=process`, scrcpy sobrevive y se adopta. Si se apaga el
   emulador o cambia el puerto ADB, las sesiones se descartan.
-- **Persistencia de tamaño/posición:** `window_state` existe, pero scrcpy 5.0.1
-  no acepta `--window-width/height` junto a `--flex-display`; el visor propio de
-  Fase 3 deberá aplicarlo. El helper multi-monitor solo recentra y enfoca.
+- **Persistencia de tamaño/posición:** se guarda el tamaño cliente y se aplica
+  al reabrir sin `--flex-display`; scrcpy 5.0.1 no acepta width/height con flex.
+  La captura KWin se mantiene 5 minutos por ventana; un redimensionado posterior
+  no se guarda hasta el siguiente lanzamiento. La posición absoluta no se
+  persiste en Wayland; el visor propio de Fase 3 podrá hacerlo.
 - **Carpeta compartida:** usa firmas tamaño+mtime, no SHA-256; un cambio de
   contenido con el mismo tamaño y mtime no se detecta hasta que cambie la firma.
   Los archivos grandes se omiten y los borrados de Android se restauran desde el
@@ -359,10 +366,11 @@ por ruta.
 - **USB:** depende de udev/uaccess y de que el emulador pueda reclamar el
   dispositivo; el host lo pierde mientras está pasado.
 - **Multimonitor:** GNOME Wayland no permite mover ventanas externas; el helper
-  no hace nada ahí.
+  no hace nada y se ofrece una extensión de GNOME Shell. El resto de entornos
+  funciona con KWin/Hyprland/Sway/X11.
 - **GPU global, no por proceso.** El kernel no atribuye uso de GPU a un PID; la
   UI muestra el agregado de sysfs.
-- **NAT de slirp.** LAN, mDNS y Chromecast no son transparentes; proxy/DNS/puertos
-  avanzados son Fase 4.
+- **NAT de slirp.** Proxy HTTP y DNS básicos son configurables (`-http-proxy`,
+  `-dns-server`); LAN, mDNS, VPN y puertos avanzados siguen en Fase 4.
 - **Emulador x86_64.** Apps con binarios ARM-only no arrancan; DRM/Play Integrity
   y anticheat pueden fallar.

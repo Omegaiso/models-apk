@@ -446,6 +446,17 @@
 - **Base de datos**: migración 3→4 con `shared_files`; backup v3 en `/tmp/opencode/apkstart-v3.db` y pruebas de migración v1/v2→v4.
 - **Verificación**: `cargo fmt --check`, clippy `-D warnings` (workspace, incluida la UI) y 111 tests verdes. Pruebas funcionales: push/pull/conflicto/borrado de la carpeta compartida con ADB; `Notify` real capturado con `dbus-monitor` al publicar una notificación; icono adaptive vectorial instalado como PNG 512×512 con 345 colores; F-Droid centrado y activo en el monitor `(1920,0)` con KWin. USB queda pendiente de prueba física: falta la regla udev en este host (sin sudo no se puede reclamar `/dev/bus/usb/*`), aunque el listado y el guardado de configuración están verificados.
 
+### 2026-12-01 — Cierre MVP: ventana persistente, red, paquetes, GNOME y pruebas
+
+- **Tamaño de ventana**: `window_state` se aplica al reabrir con `--window-width/--window-height` y sin `--flex-display` (scrcpy 5.0.1 los rechaza juntos). Se añadió `--no-window-aspect-ratio-lock` para que el tamaño no se deforme. KWin reporta el tamaño cliente por D-Bus `SetWindowStateJson` durante 5 min; Hyprland/Sway/X11 lo guardan al colocar. Verificado con F-Droid: 800×700 guardado, reabre con 800×700 y sin flex.
+- **Red básica**: `http_proxy`/`dns_server` en `config.toml`, env `APKSTART_HTTP_PROXY`/`APKSTART_DNS_SERVER`, flags `-http-proxy`/`-dns-server`, CLI `apkstart network` y controles en la página Red. Vacío/`none` elimina la clave y hereda el host.
+- **XAUTHORITY**: el daemon systemd no heredaba `XAUTHORITY`; el emulador fallaba con “Authorization required” al reiniciar el servicio. `display.rs` ahora busca el `xauth_*` más reciente en `XDG_RUNTIME_DIR` y lo pasa al emulador/scrcpy. Verificado con cold boot.
+- **GNOME Wayland**: extensión ESM en `packaging/gnome-shell-extension` (`apkstart@omegai.github.io`) que escucha `window-created`, filtra `io.github.apkstart.*`, centra en el monitor activo, enfoca y reintenta ~10 s. Instalación por usuario con `bash install.sh`.
+- **Paquetes y CI**: `packaging/debian/build-deb.sh` (staging + control/postinst/prerm, binarios, desktop, systemd/D-Bus, udev y binfmt), `packaging/arch/PKGBUILD`, `.github/workflows/ci.yml` (fmt/clippy/tests en Ubuntu con GTK) y `release.yml` (tag `v*` → release, `.deb` y tarball).
+- **Pruebas**: `scripts/smoke-dbus.sh` arranca el daemon en un bus privado, con `XDG_DATA_HOME` aislado para que D-Bus no active el servicio instalado. `scripts/cold-boot.sh` valida KVM/arranque en frío y para el runtime con trap.
+- **Verificación**: `cargo fmt --check`, clippy `-D warnings`, 127 tests verdes; cold boot real OK; smoke D-Bus OK; UI de Red arranca sin errores; YAML/shell/JS validados; ventana 800×700 reabierta correctamente; `-http-proxy`/`-dns-server` visibles en `/proc/<qemu>/cmdline`. El worker Mac ejecutó tests/clippy nativos sin GTK en 168 s y terminó OK; la UI GTK queda para CI Linux porque la Mac no tiene libadwaita. Release Linux reconstruido en 54 s con 1 job y sin LTO.
+- **Pendiente**: prueba física de USB (el 8BitDo no estaba presente y falta la regla udev), validar la extensión en GNOME real, probar `.deb` en un host con `dpkg-deb` y ejecutar el workflow de release con un tag. El `.deb` aún no está firmado.
+
 ---
 
 ## 6. Bloqueos y riesgos activos
@@ -469,10 +480,10 @@
 | `FLAG_SECURE` / DRM / anticheat | Conocido | Documentar; no prometer compatibilidad |
 | GPU AMD con `-gpu host` | Por validar | Fallback `swiftshader_indirect`; medir |
 | Ventana negra al abrir una app | Mitigado | Lock por package, runtime serializado y wake/stay-on; 5 launches concurrentes con un solo scrcpy. Queda soak largo |
-| Instaladores y actualizaciones | Pendiente Fase 2 | Diseño en `docs/actualizaciones.md`; repositorio público y GitHub Actions |
+| Instaladores y actualizaciones | Parcial | `install.sh` de una línea, `.deb`/PKGBUILD y workflows CI/release; falta firmar y publicar el primer release |
 | Micrófono del host | Parcial | `-allow-host-audio` + `QEMU_AUDIO_IN_DRV=alsa`; falta prueba audible |
 | Gamepad UHID | Parcial | Detector visual y UHID dentro de Android verificados con 8BitDo; falta prueba en un juego |
 | Carpeta compartida | Nuevo | Sync ADB con baseline tamaño+mtime y conflictos; no detecta cambios con misma firma |
 | Notificaciones | Nuevo | dumpsys + D-Bus; sin respuestas remotas ni cancelación de notificaciones sin tag |
 | USB host | Nuevo | `-usb-passthrough` + udev uaccess; falta prueba física con el emulador |
-| Multimonitor | Resuelto salvo GNOME | KWin, Hyprland, Sway y X11; GNOME Wayland no permite mover ventanas externas |
+| Multimonitor | Resuelto con extensión GNOME | KWin, Hyprland, Sway y X11 nativos; GNOME Wayland usa la extensión de GNOME Shell |

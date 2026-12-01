@@ -83,6 +83,12 @@ pub struct Config {
     pub notifications_enabled: bool,
     /// Dispositivos USB del host pasados al emulador al arrancar.
     pub usb_passthrough: Vec<UsbPassthrough>,
+    /// Proxy HTTP del emulador (`-http-proxy`). `None` = heredar el NAT del host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_proxy: Option<String>,
+    /// Servidor DNS del emulador (`-dns-server`). `None` = heredar el del host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_server: Option<String>,
     pub data_dir: PathBuf,
     pub state_dir: PathBuf,
     pub boot_timeout_secs: u64,
@@ -158,6 +164,8 @@ impl Default for Config {
             shared_max_mb: 256,
             notifications_enabled: true,
             usb_passthrough: Vec::new(),
+            http_proxy: None,
+            dns_server: None,
             data_dir,
             state_dir,
             boot_timeout_secs: 180,
@@ -330,7 +338,32 @@ impl Config {
         self.save_values(&[("usb_passthrough", devices)])
     }
 
+    /// Guarda el proxy HTTP y el DNS del emulador sin perder otras claves.
+    ///
+    /// Una cadena vacía o `"none"` se trata como `None`: la clave se elimina
+    /// del TOML para volver a heredar el NAT/DNS del host.
+    pub fn save_network_settings(&self) -> Result<()> {
+        let http_proxy = self.http_proxy.as_deref().and_then(normalize_network_value);
+        let dns_server = self.dns_server.as_deref().and_then(normalize_network_value);
+
+        let mut values: Vec<(&str, toml::Value)> = Vec::new();
+        let mut removals: Vec<&str> = Vec::new();
+        match &http_proxy {
+            Some(value) => values.push(("http_proxy", toml::Value::String(value.clone()))),
+            None => removals.push("http_proxy"),
+        }
+        match &dns_server {
+            Some(value) => values.push(("dns_server", toml::Value::String(value.clone()))),
+            None => removals.push("dns_server"),
+        }
+        self.write_values(&values, &removals)
+    }
+
     fn save_values(&self, values: &[(&str, toml::Value)]) -> Result<()> {
+        self.write_values(values, &[])
+    }
+
+    fn write_values(&self, values: &[(&str, toml::Value)], removals: &[&str]) -> Result<()> {
         let path = Self::config_path();
         let mut root = if path.is_file() {
             let text = fs::read_to_string(&path)?;
@@ -341,6 +374,9 @@ impl Config {
         let table = root.as_table_mut().ok_or_else(|| {
             crate::Error::Config("la configuración raíz debe ser una tabla".into())
         })?;
+        for key in removals {
+            table.remove(*key);
+        }
         for (key, value) in values {
             table.insert((*key).to_string(), value.clone());
         }
@@ -426,6 +462,12 @@ impl Config {
         }
         if let Ok(value) = env::var("APKSTART_COLD_BOOT") {
             self.cold_boot = matches!(value.as_str(), "1" | "true" | "yes");
+        }
+        if let Some(value) = env::var_os("APKSTART_HTTP_PROXY") {
+            self.http_proxy = normalize_network_value(&value.to_string_lossy());
+        }
+        if let Some(value) = env::var_os("APKSTART_DNS_SERVER") {
+            self.dns_server = normalize_network_value(&value.to_string_lossy());
         }
     }
 
@@ -515,6 +557,17 @@ fn truthy(value: &str) -> bool {
     )
 }
 
+/// Normaliza un valor de red (proxy o DNS): cadena vacía o `"none"` (sin
+/// distinguir mayúsculas) se tratan como `None`.
+fn normalize_network_value(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 fn expand_path(path: &Path, home: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if text == "~" {
@@ -574,6 +627,8 @@ mod tests {
         assert_eq!(config.shared_guest_dir, "/sdcard/ApkStartShared");
         assert!(config.notifications_enabled);
         assert!(config.usb_passthrough.is_empty());
+        assert!(config.http_proxy.is_none());
+        assert!(config.dns_server.is_none());
     }
 
     #[test]
@@ -626,5 +681,42 @@ mod tests {
         assert_eq!(config.camera_back, "webcam0");
         assert!(!config.host_audio_input);
         assert!(!config.gamepad_uhid);
+    }
+
+    #[test]
+    fn parses_network_settings_from_toml() {
+        let config: Config = toml::from_str(
+            r#"
+            avd_name = "prueba"
+            http_proxy = "http://localhost:8080"
+            dns_server = "1.1.1.1"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.http_proxy.as_deref(), Some("http://localhost:8080"));
+        assert_eq!(config.dns_server.as_deref(), Some("1.1.1.1"));
+    }
+
+    #[test]
+    fn network_settings_default_to_none_without_keys() {
+        let config: Config = toml::from_str(r#"avd_name = "prueba""#).unwrap();
+        assert_eq!(config.http_proxy, None);
+        assert_eq!(config.dns_server, None);
+    }
+
+    #[test]
+    fn normalizes_network_values() {
+        assert_eq!(normalize_network_value(""), None);
+        assert_eq!(normalize_network_value("   "), None);
+        assert_eq!(normalize_network_value("none"), None);
+        assert_eq!(normalize_network_value("  NONE  "), None);
+        assert_eq!(
+            normalize_network_value("http://localhost:8080"),
+            Some("http://localhost:8080".to_string())
+        );
+        assert_eq!(
+            normalize_network_value(" 1.1.1.1 "),
+            Some("1.1.1.1".to_string())
+        );
     }
 }
