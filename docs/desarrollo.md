@@ -70,6 +70,7 @@ El binario es `apkstart` (paquete `apkstart-cli`). `cargo build` deja
 | CLI y fallback | `crates/apkstart-cli/src/` |
 | UI y diseño | `crates/apkstart-settings/src/main.rs`, `ui.rs` |
 | Empaquetado | `packaging/` |
+| Builds remotos en Mac | `tools/mac-build/` (`SHARING.md` para compañeros) |
 
 ## 4. Reglas que no se deben romper
 

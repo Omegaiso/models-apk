@@ -1,0 +1,719 @@
+#!/usr/bin/env python3
+"""macbuild-remote: cola de builds y daemon para macOS.
+
+Se instala en la Mac y se invoca por SSH desde `macbuild`. Mantiene una cola
+persistente en ~/.local/share/macbuild y ejecuta como máximo `concurrency`
+trabajos a la vez (1 por defecto).
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import random
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+VERSION = 1
+BASE = Path(os.environ.get("MACBUILD_HOME", str(Path.home() / ".local/share/macbuild")))
+QUEUE = BASE / "queue"
+RUNNING = BASE / "running"
+DONE = BASE / "done"
+LOGS = BASE / "logs"
+TMP = BASE / "tmp"
+CANCEL = BASE / "cancel"
+LOCK = BASE / "daemon.lock"
+CONFIG = Path(
+    os.environ.get("MACBUILD_CONFIG", str(Path.home() / ".config/macbuild/config.json"))
+)
+DEFAULTS = {
+    "concurrency": 1,
+    "timeout": 1800,
+    "min_free_mb": 512,
+    "retention_days": 7,
+    "poll_seconds": 1,
+}
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def ensure_dirs() -> None:
+    for directory in (BASE, QUEUE, RUNNING, DONE, LOGS, TMP, CANCEL):
+        directory.mkdir(parents=True, exist_ok=True)
+        os.chmod(directory, 0o700)
+
+
+def load_config() -> Dict[str, Any]:
+    config = dict(DEFAULTS)
+    if CONFIG.exists():
+        try:
+            config.update(json.loads(CONFIG.read_text()))
+        except (OSError, ValueError):
+            pass
+    for key, env_name in (
+        ("concurrency", "MACBUILD_CONCURRENCY"),
+        ("timeout", "MACBUILD_TIMEOUT"),
+        ("min_free_mb", "MACBUILD_MIN_FREE_MB"),
+        ("retention_days", "MACBUILD_RETENTION_DAYS"),
+    ):
+        value = os.environ.get(env_name)
+        if value:
+            try:
+                config[key] = int(value)
+            except ValueError:
+                pass
+    config["concurrency"] = max(1, int(config["concurrency"]))
+    config["timeout"] = max(30, int(config["timeout"]))
+    config["min_free_mb"] = max(0, int(config["min_free_mb"]))
+    config["retention_days"] = max(1, int(config["retention_days"]))
+    return config
+
+
+def atomic_json(path: Path, data: Dict[str, Any]) -> None:
+    ensure_dirs()
+    tmp = TMP / "{}.{}.tmp".format(path.name, os.getpid())
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def read_json(path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def queue_jobs() -> List[Dict[str, Any]]:
+    jobs: List[Dict[str, Any]] = []
+    for path in QUEUE.glob("*.json"):
+        data = read_json(path)
+        if data:
+            data["_path"] = str(path)
+            jobs.append(data)
+    jobs.sort(
+        key=lambda job: (
+            -int(job.get("priority", 0)),
+            str(job.get("created_at", "")),
+            str(job.get("id", "")),
+        )
+    )
+    return jobs
+
+
+def running_jobs() -> List[Dict[str, Any]]:
+    jobs: List[Dict[str, Any]] = []
+    for path in RUNNING.glob("*.json"):
+        data = read_json(path)
+        if data:
+            data["_path"] = str(path)
+            started = float(data.get("started_epoch", 0))
+            data["elapsed_s"] = max(0, int(time.time() - started)) if started else 0
+            jobs.append(data)
+    jobs.sort(key=lambda job: str(job.get("started_at", "")))
+    return jobs
+
+
+def done_jobs(limit: int = 20) -> List[Dict[str, Any]]:
+    jobs: List[Dict[str, Any]] = []
+    for path in DONE.glob("*.json"):
+        data = read_json(path)
+        if data:
+            jobs.append(data)
+    jobs.sort(key=lambda job: str(job.get("finished_at", "")), reverse=True)
+    return jobs[:limit]
+
+
+def job_info(job_id: str) -> Optional[Dict[str, Any]]:
+    for directory, status in ((RUNNING, "running"), (QUEUE, "queued"), (DONE, "done")):
+        data = read_json(directory / "{}.json".format(job_id))
+        if data:
+            data["status"] = data.get("status") or status
+            data["log"] = str(LOGS / "{}.log".format(job_id))
+            if status == "running":
+                started = float(data.get("started_epoch", 0))
+                data["elapsed_s"] = max(0, int(time.time() - started)) if started else 0
+            return data
+    return None
+
+
+def submit(payload: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
+    ensure_dirs()
+    name = str(payload.get("name") or "job")
+    command = payload.get("command")
+    if isinstance(command, list):
+        command = shlex.join([str(part) for part in command])
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError("command vacío")
+    cwd = str(payload.get("cwd") or Path.home())
+    if not os.path.isabs(cwd):
+        raise ValueError("cwd debe ser una ruta absoluta")
+    if not Path(cwd).is_dir():
+        raise ValueError("cwd no existe: {}".format(cwd))
+    env = payload.get("env") or {}
+    if not isinstance(env, dict):
+        raise ValueError("env debe ser un objeto")
+    env = {str(key): str(value) for key, value in env.items()}
+    try:
+        priority = int(payload.get("priority", 0))
+        timeout = int(payload.get("timeout") or config["timeout"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("priority/timeout inválidos") from exc
+    job_id = time.strftime("%Y%m%d-%H%M%S") + "-" + format(random.getrandbits(24), "06x")
+    job = {
+        "id": job_id,
+        "name": name,
+        "command": command,
+        "cwd": cwd,
+        "env": env,
+        "priority": priority,
+        "timeout": max(30, timeout),
+        "instance": str(payload.get("instance") or "unknown"),
+        "created_at": utcnow(),
+        "status": "queued",
+    }
+    atomic_json(QUEUE / "{}.json".format(job_id), job)
+    jobs = queue_jobs()
+    position = next(
+        (index + 1 for index, item in enumerate(jobs) if item.get("id") == job_id), 1
+    )
+    return {"id": job_id, "status": "queued", "position": position, "job": job}
+
+
+def tail_text(path: Path, lines: int) -> str:
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return ""
+    if lines <= 0:
+        return text
+    return "\n".join(text.splitlines()[-lines:]) + ("\n" if text else "")
+
+
+def logs(job_id: str, lines: int, follow: bool) -> int:
+    path = LOGS / "{}.log".format(job_id)
+    if not path.exists():
+        if job_info(job_id) is None:
+            print("macbuild: no existe el trabajo {}".format(job_id), file=sys.stderr)
+            return 1
+        print("macbuild: el trabajo aún no tiene log", file=sys.stderr)
+        if not follow:
+            return 1
+    if path.exists():
+        if lines > 0:
+            print(tail_text(path, lines), end="")
+        else:
+            print(path.read_text(errors="replace"), end="")
+    if not follow:
+        return 0
+    offset = path.stat().st_size if path.exists() else 0
+    while True:
+        if path.exists() and path.stat().st_size > offset:
+            with path.open("r", errors="replace") as handle:
+                handle.seek(offset)
+                chunk = handle.read()
+                offset = handle.tell()
+                print(chunk, end="", flush=True)
+        info = job_info(job_id)
+        if info and info["status"] in ("ok", "failed", "timeout", "canceled"):
+            if not path.exists() or path.stat().st_size <= offset:
+                return 0
+        time.sleep(0.5)
+
+
+def wait(job_id: str, timeout: int) -> int:
+    deadline = time.time() + timeout if timeout > 0 else None
+    while True:
+        info = job_info(job_id)
+        if info is None:
+            print(
+                json.dumps({"id": job_id, "status": "missing"}),
+                flush=True,
+            )
+            return 1
+        if info["status"] in ("ok", "failed", "timeout", "canceled"):
+            print(json.dumps(info, ensure_ascii=False), flush=True)
+            return int(info.get("exit", 1))
+        if deadline is not None and time.time() >= deadline:
+            print(
+                json.dumps(
+                    {"id": job_id, "status": "wait-timeout", "job": info},
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+            return 124
+        time.sleep(1)
+
+
+def cancel(job_id: str) -> int:
+    ensure_dirs()
+    queued = QUEUE / "{}.json".format(job_id)
+    if queued.exists():
+        data = read_json(queued) or {}
+        queued.unlink(missing_ok=True)
+        data.update(
+            {
+                "status": "canceled",
+                "exit": 130,
+                "finished_at": utcnow(),
+                "duration_s": 0,
+            }
+        )
+        atomic_json(DONE / "{}.json".format(job_id), data)
+        print(json.dumps({"id": job_id, "status": "canceled"}), flush=True)
+        return 0
+    running = read_json(RUNNING / "{}.json".format(job_id))
+    if running:
+        CANCEL.mkdir(parents=True, exist_ok=True)
+        (CANCEL / job_id).write_text(utcnow())
+        pid = int(running.get("pid") or 0)
+        if pid > 0:
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        print(json.dumps({"id": job_id, "status": "canceling"}), flush=True)
+        return 0
+    info = job_info(job_id)
+    if info:
+        print(json.dumps(info, ensure_ascii=False), flush=True)
+        return 0
+    print(json.dumps({"id": job_id, "status": "missing"}), flush=True)
+    return 1
+
+
+def clean(days: int) -> int:
+    ensure_dirs()
+    cutoff = time.time() - days * 86400
+    removed_done = removed_logs = 0
+    for path in DONE.glob("*.json"):
+        if path.stat().st_mtime < cutoff:
+            path.unlink(missing_ok=True)
+            removed_done += 1
+    for path in LOGS.glob("*.log"):
+        if path.stat().st_mtime < cutoff:
+            path.unlink(missing_ok=True)
+            removed_logs += 1
+    print(
+        json.dumps(
+            {"removed_done": removed_done, "removed_logs": removed_logs, "days": days}
+        ),
+        flush=True,
+    )
+    return 0
+
+
+def free_memory_mb() -> Optional[int]:
+    try:
+        output = subprocess.run(
+            ["vm_stat"], capture_output=True, text=True, check=False
+        ).stdout
+    except OSError:
+        return None
+    match = re.search(r"page size of (\d+) bytes", output)
+    page_size = int(match.group(1)) if match else 4096
+    pages = 0
+    for label in ("Pages free", "Pages inactive", "Pages speculative"):
+        match = re.search(r"{}:\s+(\d+)\.".format(re.escape(label)), output)
+        if match:
+            pages += int(match.group(1))
+    return pages * page_size // (1024 * 1024)
+
+
+def stats() -> Dict[str, Any]:
+    ensure_dirs()
+    config = load_config()
+    try:
+        load = list(os.getloadavg())
+    except OSError:
+        load = []
+    try:
+        disk = shutil.disk_usage(str(BASE))
+        disk_free_gb = round(disk.free / (1024**3), 1)
+    except OSError:
+        disk_free_gb = None
+    return {
+        "version": VERSION,
+        "daemon": "up" if daemon_alive() else "down",
+        "hostname": os.uname().nodename,
+        "concurrency": config["concurrency"],
+        "queue": len(queue_jobs()),
+        "running": len(running_jobs()),
+        "done": len(list(DONE.glob("*.json"))),
+        "load": load,
+        "free_mb": free_memory_mb(),
+        "disk_free_gb": disk_free_gb,
+        "base": str(BASE),
+    }
+
+
+def daemon_alive() -> bool:
+    try:
+        handle = open(LOCK, "a+")
+    except OSError:
+        return False
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    else:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return False
+    finally:
+        handle.close()
+
+
+def ping() -> Dict[str, Any]:
+    config = load_config()
+    running = daemon_alive()
+    pid = None
+    pid_file = BASE / "daemon.pid"
+    if pid_file.exists():
+        try:
+            pid = int(pid_file.read_text().strip())
+        except (OSError, ValueError):
+            pid = None
+    return {
+        "ok": running,
+        "daemon": "up" if running else "down",
+        "version": VERSION,
+        "pid": pid,
+        "concurrency": config["concurrency"],
+        "queue": len(queue_jobs()),
+        "running": len(running_jobs()),
+        "base": str(BASE),
+    }
+
+
+def status(job_id: Optional[str]) -> int:
+    ensure_dirs()
+    if job_id:
+        info = job_info(job_id)
+        if info is None:
+            print(json.dumps({"id": job_id, "status": "missing"}), flush=True)
+            return 1
+        print(json.dumps(info, ensure_ascii=False), flush=True)
+        return 0
+    payload = {
+        "version": VERSION,
+        "concurrency": load_config()["concurrency"],
+        "queue": queue_jobs(),
+        "running": running_jobs(),
+        "done": done_jobs(),
+        "stats": stats(),
+    }
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+    return 0
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def kill_process(pid: int) -> None:
+    if pid <= 0:
+        return
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    for _ in range(10):
+        if not alive(pid):
+            return
+        time.sleep(0.5)
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def finish(
+    job_id: str,
+    data: Dict[str, Any],
+    exit_code: int,
+    status_name: str,
+    started_epoch: float,
+    note: Optional[str] = None,
+) -> None:
+    canceled = (CANCEL / job_id).exists()
+    if canceled:
+        status_name = "canceled"
+        exit_code = 130
+    done = dict(data)
+    done.update(
+        {
+            "status": status_name,
+            "exit": int(exit_code),
+            "finished_at": utcnow(),
+            "duration_s": max(0, int(time.time() - started_epoch)),
+        }
+    )
+    if note:
+        done["note"] = note
+    done.pop("_path", None)
+    atomic_json(DONE / "{}.json".format(job_id), done)
+    (RUNNING / "{}.json".format(job_id)).unlink(missing_ok=True)
+    (CANCEL / job_id).unlink(missing_ok=True)
+
+
+def daemon() -> int:
+    ensure_dirs()
+    config = load_config()
+    lock_handle = open(LOCK, "w")
+    try:
+        fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("macbuildd: ya hay un daemon en marcha", file=sys.stderr)
+        return 1
+    (BASE / "daemon.pid").write_text(str(os.getpid()))
+    print(
+        "macbuildd: inicio pid={} concurrency={} base={}".format(
+            os.getpid(), config["concurrency"], BASE
+        ),
+        flush=True,
+    )
+
+    # Si el daemon se reinicia, no dejamos builds huérfanos sin log.
+    for item in running_jobs():
+        job_id = str(item.get("id") or "")
+        pid = int(item.get("pid") or 0)
+        if job_id:
+            if pid and alive(pid):
+                kill_process(pid)
+            finish(
+                job_id,
+                item,
+                1,
+                "failed",
+                float(item.get("started_epoch", time.time())),
+                "daemon reiniciado; trabajo interrumpido",
+            )
+
+    procs: Dict[str, Dict[str, Any]] = {}
+    last_memory_warning = 0.0
+    default_path = ":".join(
+        [
+            str(Path.home() / ".cargo/bin"),
+            str(Path.home() / ".local/bin"),
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+    )
+
+    def reap() -> None:
+        for job_id, entry in list(procs.items()):
+            proc = entry["proc"]
+            code = proc.poll()
+            if code is not None:
+                finish(
+                    job_id,
+                    entry["data"],
+                    int(code),
+                    "ok" if code == 0 else "failed",
+                    entry["start"],
+                )
+                procs.pop(job_id, None)
+                continue
+            if time.time() - entry["start"] > entry["data"]["timeout"]:
+                kill_process(proc.pid)
+                finish(
+                    job_id,
+                    entry["data"],
+                    124,
+                    "timeout",
+                    entry["start"],
+                    "timeout de {}s".format(entry["data"]["timeout"]),
+                )
+                procs.pop(job_id, None)
+
+    def start_next() -> None:
+        nonlocal last_memory_warning
+        while len(procs) < config["concurrency"]:
+            jobs = queue_jobs()
+            if not jobs:
+                return
+            free_mb = free_memory_mb()
+            if (
+                free_mb is not None
+                and config["min_free_mb"] > 0
+                and free_mb < config["min_free_mb"]
+            ):
+                if time.time() - last_memory_warning > 30:
+                    print(
+                        "macbuildd: RAM libre {} MB < {} MB; esperando".format(
+                            free_mb, config["min_free_mb"]
+                        ),
+                        flush=True,
+                    )
+                    last_memory_warning = time.time()
+                return
+            job = jobs[0]
+            job_id = str(job.get("id") or "")
+            source = QUEUE / "{}.json".format(job_id)
+            target = RUNNING / "{}.json".format(job_id)
+            try:
+                os.replace(source, target)
+            except FileNotFoundError:
+                continue
+            log_path = LOGS / "{}.log".format(job_id)
+            log_handle = log_path.open("ab")
+            env = os.environ.copy()
+            env["PATH"] = default_path
+            env.update({str(key): str(value) for key, value in job.get("env", {}).items()})
+            env["MACBUILD_JOB_ID"] = job_id
+            env["MACBUILD_JOB_NAME"] = str(job.get("name", job_id))
+            started = time.time()
+            try:
+                proc = subprocess.Popen(
+                    ["/bin/zsh", "-lc", job["command"]],
+                    cwd=job["cwd"],
+                    env=env,
+                    stdout=log_handle,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+            except OSError as exc:
+                log_handle.close()
+                finish(
+                    job_id,
+                    job,
+                    1,
+                    "failed",
+                    started,
+                    "no se pudo lanzar: {}".format(exc),
+                )
+                continue
+            log_handle.close()
+            data = dict(job)
+            data.update(
+                {
+                    "status": "running",
+                    "pid": proc.pid,
+                    "started_at": utcnow(),
+                    "started_epoch": started,
+                    "log": str(log_path),
+                }
+            )
+            atomic_json(target, data)
+            procs[job_id] = {
+                "proc": proc,
+                "data": data,
+                "start": started,
+            }
+            print(
+                "macbuildd: inicio {} ({}) pid={}".format(
+                    job_id, job.get("name", "?"), proc.pid
+                ),
+                flush=True,
+            )
+
+    try:
+        while True:
+            reap()
+            start_next()
+            time.sleep(float(config["poll_seconds"]))
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        for entry in procs.values():
+            kill_process(entry["proc"].pid)
+        (BASE / "daemon.pid").unlink(missing_ok=True)
+        fcntl.flock(lock_handle, fcntl.LOCK_UN)
+        lock_handle.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="macbuild-remote")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    submit_parser = sub.add_parser("submit", help="encola un trabajo desde JSON")
+    submit_parser.add_argument("source", nargs="?", default="-", help="archivo o - para stdin")
+
+    status_parser = sub.add_parser("status", help="estado de la cola")
+    status_parser.add_argument("id", nargs="?")
+    status_parser.add_argument("--json", action="store_true")
+
+    logs_parser = sub.add_parser("logs", help="log de un trabajo")
+    logs_parser.add_argument("id")
+    logs_parser.add_argument("--tail", type=int, default=0)
+    logs_parser.add_argument("--follow", action="store_true")
+
+    wait_parser = sub.add_parser("wait", help="espera a que termine un trabajo")
+    wait_parser.add_argument("id")
+    wait_parser.add_argument("--timeout", type=int, default=0)
+
+    cancel_parser = sub.add_parser("cancel", help="cancela un trabajo")
+    cancel_parser.add_argument("id")
+
+    clean_parser = sub.add_parser("clean", help="borra logs y estados antiguos")
+    clean_parser.add_argument("--days", type=int, default=7)
+
+    sub.add_parser("stats", help="recursos y cola")
+    sub.add_parser("ping", help="comprueba el daemon")
+    sub.add_parser("daemon", help="ejecuta el worker en primer plano")
+    sub.add_parser("version", help="versión")
+
+    args = parser.parse_args()
+    ensure_dirs()
+    if args.command == "submit":
+        try:
+            raw = sys.stdin.read() if args.source == "-" else Path(args.source).read_text()
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                raise ValueError("el JSON debe ser un objeto")
+            result = submit(payload, load_config())
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            return 2
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        return 0
+    if args.command == "status":
+        return status(args.id)
+    if args.command == "logs":
+        return logs(args.id, args.tail, args.follow)
+    if args.command == "wait":
+        return wait(args.id, args.timeout)
+    if args.command == "cancel":
+        return cancel(args.id)
+    if args.command == "clean":
+        return clean(args.days)
+    if args.command == "stats":
+        print(json.dumps(stats(), ensure_ascii=False), flush=True)
+        return 0
+    if args.command == "ping":
+        print(json.dumps(ping(), ensure_ascii=False), flush=True)
+        return 0
+    if args.command == "daemon":
+        return daemon()
+    if args.command == "version":
+        print(VERSION)
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

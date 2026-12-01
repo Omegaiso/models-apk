@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Abre btop en la Mac mini por SSH con TTY.
+# MAC_HOST permite usar otra IP/host si cambia la LAN.
+set -euo pipefail
+
+MAC_HOST="${MAC_HOST:-192.168.184.58}"
+exec ssh -t \
+    -i "$HOME/.config/devlink/id_ed25519" \
+    -o IdentitiesOnly=yes \
+    -o UserKnownHostsFile="$HOME/.config/devlink/known_hosts" \
+    -o StrictHostKeyChecking=accept-new \
+    -o LogLevel=ERROR \
+    "smartautomata@${MAC_HOST}" \
+    'exec /opt/homebrew/bin/btop'

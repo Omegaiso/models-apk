@@ -467,6 +467,13 @@
 - **UI**: Acerca de pasa a “Estado actual” con tarjetas de actualizaciones, instalación, sesiones, ventana persistente, multimonitor, carpeta compartida, notificaciones, USB, red, periféricos, iconos, visor y compatibilidad. Incluye versión dinámica, botón “Buscar actualizaciones” y switch de aviso automático.
 - **Release**: beta 0.1 (`v0.1.0-beta.1`), beta 0.2 (`v0.1.0-beta.2`) y beta 0.3 (`v0.1.0-beta.3`) publicadas. La 0.1 tardó 4m31s; la 0.2 falló una vez por un 503 del mirror de Ubuntu y el reintento terminó en 3m37s; la 0.3 terminó en 4m42s. El tarball de 0.3 incluye `install.sh`, `packaging/`, uninstaller y binarios en `target/release`, así que se instala en Arch/otros sin compilar. La beta 0.1 detectó la 0.2, descargó el `.deb` y la suma coincidió; la 0.2 detecta la 0.3. El aviso de escritorio del daemon se validará al reinstalar.
 
+### 2026-12-01 — Compartir la Mac mini y el worker con compañeros
+
+- **LAN:** la Mac quedó en Ethernet `192.168.184.58`; `devlink` se actualizó de `169.254.190.2` a esa IP y `macbuild ping/stats` vuelve a funcionar. El host tiene `eno1` en `192.168.184.65/23` con gateway `192.168.184.1`.
+- **Skill compartible:** `tools/mac-build/` incluye `SKILL.md`, scripts, `devlink`, `mac-btop` y `SHARING.md`. Cada compañero copia la carpeta a `~/.config/opencode/skills/mac-build`, ejecuta `scripts/install.sh` y autoriza su propia clave `devlink` en la Mac.
+- **Aislamiento:** cada compañero usa su identidad SSH y `MACBUILD_INSTANCE`/`--dest` únicos; la cola mantiene concurrencia 1. Los comandos se ejecutan como `smartautomata` sin sudo, así que el acceso debe limitarse a compañeros de confianza.
+- **`mac-btop`:** actualizado a `192.168.184.58` (con `MAC_HOST` configurable); verificado por pseudo-terminal.
+
 ---
 
 ## 6. Bloqueos y riesgos activos

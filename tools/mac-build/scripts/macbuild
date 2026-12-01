@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+"""macbuild: cliente de la cola de builds de la Mac.
+
+Sincroniza proyectos, encola trabajos y consulta el estado. La cola vive en la
+Mac; varias instancias pueden enviar trabajos sin compilar en paralelo.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+DEFAULT_DEVICE = os.environ.get("MACBUILD_DEVICE", "macmini")
+DEFAULT_EXCLUDES = ["target/", ".git/", "node_modules/", ".venv/", "__pycache__/"]
+REMOTE_BIN = 'exec "$HOME/.local/bin/macbuild-remote"'
+
+
+def eprint(*args: object) -> None:
+    print(*args, file=sys.stderr)
+
+
+def devlink() -> str:
+    path = shutil.which("devlink")
+    if not path:
+        raise SystemExit("macbuild: falta devlink en PATH; instala devlink primero.")
+    return path
+
+
+def safe_name(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-")
+    return (cleaned or "job")[:60]
+
+
+def remote_command(remote_args: str) -> str:
+    return '{} {}'.format(REMOTE_BIN, remote_args)
+
+
+def run_devlink(
+    device: str,
+    remote: str,
+    input_text: Optional[str] = None,
+    capture: bool = True,
+) -> Tuple[int, str, str]:
+    command = [devlink(), "exec"]
+    if capture:
+        command.append("--json")
+    command.extend([device, "--", "sh", "-lc", remote])
+    result = subprocess.run(
+        command,
+        input=input_text,
+        text=True,
+        capture_output=capture,
+    )
+    if not capture:
+        return result.returncode, "", ""
+    if not result.stdout.strip():
+        return result.returncode, "", result.stderr
+    try:
+        envelope = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return result.returncode, result.stdout, result.stderr
+    return (
+        int(envelope.get("exit", result.returncode)),
+        str(envelope.get("stdout", "")),
+        str(envelope.get("stderr", "")),
+    )
+
+
+def remote_json(
+    device: str, remote: str, input_text: Optional[str] = None
+) -> Tuple[Optional[Dict[str, Any]], int, str]:
+    code, stdout, stderr = run_devlink(device, remote, input_text=input_text)
+    if not stdout.strip():
+        return None, code, stderr
+    try:
+        data = json.loads(stdout)
+    except json.JSONDecodeError:
+        return None, code, stderr or stdout
+    return data, code, stderr
+
+
+def print_json(data: Any) -> None:
+    print(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def device_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--device",
+        default=DEFAULT_DEVICE,
+        help="dispositivo devlink (por defecto macmini)",
+    )
+
+
+def sync_project(
+    device: str,
+    src: str,
+    dest: str,
+    excludes: List[str],
+    delete: bool,
+) -> int:
+    command = [devlink(), "sync", device, src, dest]
+    if delete:
+        command.append("--delete")
+    for pattern in excludes:
+        command.extend(["--exclude", pattern])
+    eprint("macbuild: sincronizando {} → {}:{}".format(src, device, dest))
+    return subprocess.run(command).returncode
+
+
+def submit_cli(argv: List[str]) -> int:
+    pre_check = argv[: argv.index("--")] if "--" in argv else argv
+    if "--help" in pre_check or "-h" in pre_check:
+        print(
+            "Uso: macbuild submit NOMBRE [--device D] [--cwd DIR] [--src DIR]\\n"
+            "       [--dest DIR] [--exclude PAT] [--no-default-excludes]\\n"
+            "       [--priority N] [--timeout S] [--env K=V] [--instance I]\\n"
+            "       [--json] -- COMANDO..."
+        )
+        print("Sincroniza (si hay --src) y encola el comando en la Mac.")
+        return 0
+    if "--" in argv:
+        split = argv.index("--")
+        pre, command = argv[:split], argv[split + 1 :]
+    else:
+        pre, command = argv, []
+    parser = argparse.ArgumentParser(prog="macbuild submit")
+    parser.add_argument("name")
+    device_option(parser)
+    parser.add_argument("--cwd")
+    parser.add_argument("--src")
+    parser.add_argument("--dest")
+    parser.add_argument("--exclude", action="append", default=[])
+    parser.add_argument("--no-default-excludes", action="store_true")
+    parser.add_argument("--delete", action="store_true", help="sincroniza con --delete (por defecto)")
+    parser.add_argument("--no-delete", action="store_true")
+    parser.add_argument("--priority", type=int, default=0)
+    parser.add_argument("--timeout", type=int, default=0)
+    parser.add_argument("--env", action="append", default=[])
+    parser.add_argument("--instance", default=os.environ.get("MACBUILD_INSTANCE", ""))
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(pre)
+    if not command:
+        eprint("macbuild: falta el comando después de `--`.")
+        return 1
+    instance = args.instance or socket.gethostname()
+    dest = args.dest
+    if args.src and not dest:
+        dest = "/tmp/macbuild/{}/{}".format(safe_name(instance), safe_name(args.name))
+    if args.src:
+        excludes = list(args.exclude)
+        if not args.no_default_excludes:
+            excludes = DEFAULT_EXCLUDES + excludes
+        code = sync_project(
+            args.device, args.src, dest or "", excludes, not args.no_delete
+        )
+        if code != 0:
+            eprint("macbuild: falló la sincronización; no se encola.")
+            return code
+    cwd = args.cwd or dest
+    env: Dict[str, str] = {}
+    for item in args.env:
+        if "=" not in item:
+            eprint("macbuild: entorno inválido '{}' (usa CLAVE=VALOR).".format(item))
+            return 1
+        key, value = item.split("=", 1)
+        env[key] = value
+    job = {
+        "name": args.name,
+        "command": shlex.join(command),
+        "env": env,
+        "priority": args.priority,
+        "timeout": args.timeout or 0,
+        "instance": instance,
+    }
+    if cwd:
+        job["cwd"] = cwd
+    data, code, stderr = remote_json(
+        args.device,
+        remote_command("submit -"),
+        input_text=json.dumps(job),
+    )
+    if data is None or code != 0:
+        eprint("macbuild: no se pudo encolar: {}".format(stderr or data))
+        return code or 1
+    if args.json:
+        print_json(data)
+    else:
+        print(
+            "Encolado {} ({}) · posición {} · instancia {}".format(
+                data.get("id"),
+                args.name,
+                data.get("position", "?"),
+                instance,
+            )
+        )
+    return 0
+
+
+def status_cli(args: argparse.Namespace) -> int:
+    remote = "status {}".format(shlex.quote(args.id)) if args.id else "status"
+    data, code, stderr = remote_json(args.device, remote_command(remote))
+    if data is None:
+        eprint("macbuild: {}".format(stderr or "respuesta inválida"))
+        return code or 1
+    if args.json:
+        print_json(data)
+        return 0
+    if args.id:
+        print_job(data)
+        return 0
+    stats = data.get("stats") or {}
+    print(
+        "Mac: {} · daemon: {} · concurrencia: {}".format(
+            stats.get("hostname", "?"),
+            stats.get("daemon", "?"),
+            data.get("concurrency", "?"),
+        )
+    )
+    print(
+        "Cola: {} · ejecutando: {} · RAM libre: {} MB · disco: {} GB".format(
+            len(data.get("queue", [])),
+            len(data.get("running", [])),
+            stats.get("free_mb", "?"),
+            stats.get("disk_free_gb", "?"),
+        )
+    )
+    running = data.get("running", [])
+    if running:
+        print("\nEJECUTANDO")
+        for job in running:
+            print(
+                "  {}  {:<20} {}s  {}".format(
+                    job.get("id"),
+                    str(job.get("name", ""))[:20],
+                    job.get("elapsed_s", "?"),
+                    job.get("instance", ""),
+                )
+            )
+    queue = data.get("queue", [])
+    if queue:
+        print("\nEN COLA")
+        for index, job in enumerate(queue, 1):
+            print(
+                "  {}. {}  {:<20} prioridad={}  {}".format(
+                    index,
+                    job.get("id"),
+                    str(job.get("name", ""))[:20],
+                    job.get("priority", 0),
+                    job.get("instance", ""),
+                )
+            )
+    done = data.get("done", [])
+    if done:
+        print("\nÚLTIMOS")
+        for job in done[:10]:
+            print(
+                "  {}  {:<20} {:<8} exit={}  {}s".format(
+                    job.get("id"),
+                    str(job.get("name", ""))[:20],
+                    job.get("status", ""),
+                    job.get("exit", "?"),
+                    job.get("duration_s", "?"),
+                )
+            )
+    return 0
+
+
+def print_job(job: Dict[str, Any]) -> None:
+    print("ID:       {}".format(job.get("id")))
+    print("Nombre:   {}".format(job.get("name")))
+    print("Estado:   {}".format(job.get("status")))
+    print("Instancia:{}".format(job.get("instance")))
+    print("CWD:      {}".format(job.get("cwd")))
+    print("Comando:  {}".format(job.get("command")))
+    if job.get("pid"):
+        print("PID:      {}".format(job.get("pid")))
+    if job.get("exit") is not None:
+        print("Exit:     {}".format(job.get("exit")))
+    if job.get("duration_s") is not None:
+        print("Duración: {}s".format(job.get("duration_s")))
+    if job.get("log"):
+        print("Log:      {}".format(job.get("log")))
+
+
+def logs_cli(args: argparse.Namespace) -> int:
+    remote = "logs {} --tail {}".format(shlex.quote(args.id), args.tail)
+    if args.follow:
+        remote += " --follow"
+    code, _, _ = run_devlink(args.device, remote_command(remote), capture=False)
+    return code
+
+
+def wait_cli(args: argparse.Namespace) -> int:
+    remote = "wait {} --timeout {}".format(shlex.quote(args.id), args.timeout)
+    data, code, stderr = remote_json(args.device, remote_command(remote))
+    if data is None:
+        eprint("macbuild: {}".format(stderr or "respuesta inválida"))
+        return code or 1
+    if args.json:
+        print_json(data)
+    else:
+        print_job(data.get("job", data))
+    return code
+
+
+def cancel_cli(args: argparse.Namespace) -> int:
+    data, code, stderr = remote_json(
+        args.device, remote_command("cancel {}".format(shlex.quote(args.id)))
+    )
+    if data is None:
+        eprint("macbuild: {}".format(stderr or "respuesta inválida"))
+        return code or 1
+    print_json(data)
+    return 0 if data.get("status") in ("canceled", "canceling") else 1
+
+
+def clean_cli(args: argparse.Namespace) -> int:
+    data, code, stderr = remote_json(
+        args.device, remote_command("clean --days {}".format(args.days))
+    )
+    if data is None:
+        eprint("macbuild: {}".format(stderr or "respuesta inválida"))
+        return code or 1
+    print_json(data)
+    return 0
+
+
+def stats_cli(args: argparse.Namespace) -> int:
+    data, code, stderr = remote_json(args.device, remote_command("stats"))
+    if data is None:
+        eprint("macbuild: {}".format(stderr or "respuesta inválida"))
+        return code or 1
+    if args.json:
+        print_json(data)
+        return 0
+    print(
+        "Mac: {} · daemon: {} · concurrencia: {}".format(
+            data.get("hostname", "?"),
+            data.get("daemon", "?"),
+            data.get("concurrency", "?"),
+        )
+    )
+    print(
+        "Cola: {} · ejecutando: {} · terminados: {}".format(
+            data.get("queue", 0), data.get("running", 0), data.get("done", 0)
+        )
+    )
+    load = data.get("load") or []
+    if load:
+        print("Load: {:.2f} {:.2f} {:.2f}".format(*load[:3]))
+    print(
+        "RAM libre: {} MB · disco libre: {} GB".format(
+            data.get("free_mb", "?"), data.get("disk_free_gb", "?")
+        )
+    )
+    return 0
+
+
+def ping_cli(args: argparse.Namespace) -> int:
+    data, code, stderr = remote_json(args.device, remote_command("ping"))
+    if data is None:
+        eprint("macbuild: {}".format(stderr or "respuesta inválida"))
+        return code or 1
+    if args.json:
+        print_json(data)
+    else:
+        print(
+            "daemon {} · concurrencia {} · cola {} · ejecutando {}".format(
+                data.get("daemon", "?"),
+                data.get("concurrency", "?"),
+                data.get("queue", 0),
+                data.get("running", 0),
+            )
+        )
+    return 0 if data.get("ok") else 1
+
+
+def install_cli(args: argparse.Namespace) -> int:
+    local_remote = SCRIPT_DIR / "macbuild-remote"
+    local_install = SCRIPT_DIR / "install-mac.sh"
+    if not local_remote.exists() or not local_install.exists():
+        eprint("macbuild: faltan scripts de instalación en {}".format(SCRIPT_DIR))
+        return 1
+    code, _, _ = run_devlink(
+        args.device,
+        'mkdir -p "$HOME/.local/share/macbuild" "$HOME/.local/bin"',
+        capture=False,
+    )
+    if code != 0:
+        return code
+    code, _, _ = run_devlink(
+        args.device,
+        'cat > "$HOME/.local/share/macbuild/macbuild-remote" && '
+        'chmod +x "$HOME/.local/share/macbuild/macbuild-remote"',
+        input_text=local_remote.read_text(),
+        capture=False,
+    )
+    if code != 0:
+        return code
+    code, _, _ = run_devlink(
+        args.device,
+        "sh -s -- {}".format(args.concurrency),
+        input_text=local_install.read_text(),
+        capture=False,
+    )
+    if code != 0:
+        return code
+    data, code, stderr = remote_json(args.device, remote_command("ping"))
+    if data is None or not data.get("ok"):
+        eprint("macbuild: el daemon no responde: {}".format(stderr or data))
+        return 1
+    print(
+        "macbuild instalado en {} · daemon up · concurrencia {}".format(
+            args.device, data.get("concurrency", "?")
+        )
+    )
+    return 0
+
+
+def doctor_cli(args: argparse.Namespace) -> int:
+    print("== devlink test ==")
+    code = subprocess.run([devlink(), "test", args.device]).returncode
+    print("== macbuild ping ==")
+    ping = ping_cli(argparse.Namespace(device=args.device, json=False))
+    return code or ping
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="macbuild",
+        description="Cola de builds y ejecución remota en la Mac.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    submit = sub.add_parser("submit", help="sincroniza y encola un trabajo")
+    submit.add_argument("rest", nargs=argparse.REMAINDER)
+
+    install = sub.add_parser("install", help="instala/actualiza el worker en la Mac")
+    device_option(install)
+    install.add_argument("--concurrency", type=int, default=1)
+    install.set_defaults(func=install_cli)
+
+    status = sub.add_parser("status", help="estado de la cola")
+    device_option(status)
+    status.add_argument("id", nargs="?")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=status_cli)
+
+    queue = sub.add_parser("queue", help="alias de status")
+    device_option(queue)
+    queue.add_argument("id", nargs="?")
+    queue.add_argument("--json", action="store_true")
+    queue.set_defaults(func=status_cli)
+
+    logs = sub.add_parser("logs", help="log de un trabajo")
+    device_option(logs)
+    logs.add_argument("id")
+    logs.add_argument("--tail", type=int, default=0)
+    logs.add_argument("--follow", action="store_true")
+    logs.set_defaults(func=logs_cli)
+
+    wait = sub.add_parser("wait", help="espera a que termine un trabajo")
+    device_option(wait)
+    wait.add_argument("id")
+    wait.add_argument("--timeout", type=int, default=0)
+    wait.add_argument("--json", action="store_true")
+    wait.set_defaults(func=wait_cli)
+
+    cancel = sub.add_parser("cancel", help="cancela un trabajo")
+    device_option(cancel)
+    cancel.add_argument("id")
+    cancel.set_defaults(func=cancel_cli)
+
+    clean = sub.add_parser("clean", help="limpia logs y estados antiguos")
+    device_option(clean)
+    clean.add_argument("--days", type=int, default=7)
+    clean.set_defaults(func=clean_cli)
+
+    stats = sub.add_parser("stats", help="recursos y cola de la Mac")
+    device_option(stats)
+    stats.add_argument("--json", action="store_true")
+    stats.set_defaults(func=stats_cli)
+
+    ping = sub.add_parser("ping", help="comprueba el daemon")
+    device_option(ping)
+    ping.add_argument("--json", action="store_true")
+    ping.set_defaults(func=ping_cli)
+
+    doctor = sub.add_parser("doctor", help="diagnóstico de devlink y daemon")
+    device_option(doctor)
+    doctor.set_defaults(func=doctor_cli)
+
+    return parser
+
+
+def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] == "submit":
+        try:
+            return submit_cli(sys.argv[2:])
+        except KeyboardInterrupt:
+            return 130
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

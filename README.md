@@ -286,6 +286,7 @@ El script instalado también queda en `/usr/local/lib/models-apk/uninstall.sh`.
 | [docs/desarrollo.md](docs/desarrollo.md) | Compilar, tests, estilo y utilidades de desarrollo |
 | [docs/plan-inicial/](docs/plan-inicial/) | Plan técnico original por fases |
 | [docs/bitacora/bitacora.md](docs/bitacora/bitacora.md) | Historial de decisiones y progreso real |
+| [tools/mac-build](tools/mac-build/) | Skill y cola para compilar en la Mac mini; ver `SHARING.md` |
 
 ## Licencia
 

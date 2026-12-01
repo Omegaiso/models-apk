@@ -1,0 +1,827 @@
+#!/usr/bin/env python3
+"""devlink: vínculo SSH persistente entre este equipo y dispositivos de la LAN.
+
+La clave privada vive solo en este equipo. Los dispositivos vinculados guardan
+la clave pública en ~/.ssh/authorized_keys y aceptan los comandos en cada
+arranque, sin contraseñas ni configuración adicional.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+APP = "devlink"
+DEFAULT_FROM = "169.254.0.0/16,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
+DEFAULT_EXCLUDES = ["target/", ".git/", "node_modules/", ".venv/", "__pycache__/"]
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / APP
+KEY = CONFIG / "id_ed25519"
+PUB = CONFIG / "id_ed25519.pub"
+REGISTRY = CONFIG / "devices.json"
+KNOWN_HOSTS = CONFIG / "known_hosts"
+
+
+def eprint(*args: object) -> None:
+    print(*args, file=sys.stderr)
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def ensure_config() -> None:
+    CONFIG.mkdir(parents=True, exist_ok=True)
+    os.chmod(CONFIG, 0o700)
+    if not KEY.exists():
+        subprocess.run(
+            [
+                "ssh-keygen",
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-C",
+                f"{APP}@{socket.gethostname()}",
+                "-f",
+                str(KEY),
+            ],
+            check=True,
+        )
+    os.chmod(KEY, 0o600)
+    if PUB.exists():
+        os.chmod(PUB, 0o644)
+    if not REGISTRY.exists():
+        REGISTRY.write_text(json.dumps({"version": 1, "devices": {}}, indent=2) + "\n")
+        os.chmod(REGISTRY, 0o600)
+    KNOWN_HOSTS.touch(mode=0o600, exist_ok=True)
+
+
+def load_registry() -> dict:
+    ensure_config()
+    try:
+        data = json.loads(REGISTRY.read_text())
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"devlink: registro inválido: {exc}") from exc
+    data.setdefault("version", 1)
+    data.setdefault("devices", {})
+    return data
+
+
+def save_registry(data: dict) -> None:
+    tmp = REGISTRY.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    os.chmod(tmp, 0o600)
+    tmp.replace(REGISTRY)
+
+
+def public_key() -> str:
+    ensure_config()
+    return PUB.read_text().strip()
+
+
+def fingerprint() -> str:
+    ensure_config()
+    result = subprocess.run(
+        ["ssh-keygen", "-lf", str(PUB)], capture_output=True, text=True
+    )
+    return result.stdout.strip() or "desconocida"
+
+
+def get_device(data: dict, name: str) -> dict:
+    try:
+        return data["devices"][name]
+    except KeyError as exc:
+        raise SystemExit(
+            f"devlink: no existe el dispositivo '{name}'. Usa `devlink list`."
+        ) from exc
+
+
+def hosts_of(device: dict) -> list[str]:
+    hosts = device.get("hosts") or []
+    if not hosts and device.get("host"):
+        hosts = [device["host"]]
+    if not hosts:
+        raise SystemExit("devlink: el dispositivo no tiene ningún host registrado.")
+    return hosts
+
+
+def ssh_base(device: dict, host: str) -> list[str]:
+    return [
+        "ssh",
+        "-i",
+        str(KEY),
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=6",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        f"UserKnownHostsFile={KNOWN_HOSTS}",
+        "-o",
+        "LogLevel=ERROR",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        f"ControlPath={CONFIG}/control-%C",
+        "-o",
+        "ControlPersist=120",
+        "-p",
+        str(device.get("port", 22)),
+        f"{device['user']}@{host}",
+    ]
+
+
+def run_remote(device: dict, remote: str, capture: bool) -> subprocess.CompletedProcess:
+    errors: list[str] = []
+    for host in hosts_of(device):
+        result = subprocess.run(
+            ssh_base(device, host) + [remote], text=True, capture_output=capture
+        )
+        if result.returncode != 255:
+            device["last_host"] = host
+            device["last_seen"] = now()
+            return result
+        detail = (result.stderr or "").strip() if capture else ""
+        errors.append(f"{host}: {detail or f'exit {result.returncode}'}")
+    raise RuntimeError("; ".join(errors))
+
+
+def pick_host(device: dict) -> str:
+    errors: list[str] = []
+    for host in hosts_of(device):
+        result = subprocess.run(
+            ssh_base(device, host) + ["true"], capture_output=True, text=True
+        )
+        if result.returncode == 0:
+            device["last_host"] = host
+            return host
+        errors.append(f"{host}: {result.stderr.strip() or result.returncode}")
+    raise RuntimeError("; ".join(errors))
+
+
+def print_invite(args: argparse.Namespace) -> None:
+    key = public_key()
+    authorized = authorized_key_line(
+        args.allow_from, args.no_restrict, args.restrict_forwarding
+    )
+    quoted = shlex.quote(authorized)
+    host = socket.gethostname()
+    snippet = (
+        "mkdir -p ~/.ssh && chmod 700 ~/.ssh\n"
+        "touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys\n"
+        f"KEY={quoted}\n"
+        'grep -qxF "$KEY" ~/.ssh/authorized_keys 2>/dev/null || '
+        "printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n"
+        f'echo "devlink: clave de {host} instalada para $(whoami)@$(hostname)"'
+    )
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "host": host,
+                    "public_key": key,
+                    "authorized_key": authorized,
+                    "snippet": snippet,
+                },
+                indent=2,
+            )
+        )
+        return
+    if args.raw:
+        print(snippet)
+        return
+    print(f"Identidad de este equipo: {fingerprint()}")
+    print("Ejecuta esto UNA VEZ en el dispositivo, con el usuario SSH que usarás:")
+    print()
+    print(snippet)
+    print()
+    print("Después, desde este equipo:")
+    print("  devlink add NOMBRE --host DIRECCION --user USUARIO")
+    print("  devlink test NOMBRE")
+
+
+def parse_avahi(output: str) -> list[dict]:
+    services: list[dict] = []
+    current: dict | None = None
+    for raw in output.splitlines():
+        line = raw.strip()
+        if line.startswith("= "):
+            if current is not None:
+                services.append(current)
+            parts = line[2:].split()
+            current = {
+                "interface": parts[0] if parts else "?",
+                "protocol": parts[1] if len(parts) > 1 else "?",
+                "name": parts[2] if len(parts) > 2 else "?",
+                "addresses": [],
+                "port": 22,
+            }
+        elif current is not None and "=" in line:
+            field, value = line.split("=", 1)
+            field = field.strip()
+            value = value.strip().strip("[]")
+            if field == "hostname":
+                current["hostname"] = value
+            elif field == "address":
+                current["addresses"].append(value)
+            elif field == "port" and value.isdigit():
+                current["port"] = int(value)
+    if current is not None:
+        services.append(current)
+    return services
+
+
+def cmd_init(_args: argparse.Namespace) -> int:
+    ensure_config()
+    print(f"Identidad: {KEY}")
+    print(f"Pública:   {PUB}")
+    print(f"Registro:  {REGISTRY}")
+    print(f"Huella:    {fingerprint()}")
+    return 0
+
+
+def cmd_invite(args: argparse.Namespace) -> int:
+    print_invite(args)
+    return 0
+
+
+def cmd_discover(args: argparse.Namespace) -> int:
+    if not shutil.which("avahi-browse"):
+        eprint("devlink: falta avahi-browse; instala avahi y vuelve a intentar.")
+        return 1
+    try:
+        result = subprocess.run(
+            ["avahi-browse", "-rt", "_ssh._tcp"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        output = result.stdout
+    except subprocess.TimeoutExpired as exc:
+        output = exc.stdout or ""
+    services = parse_avahi(output)
+    if args.interface:
+        services = [s for s in services if s["interface"] == args.interface]
+    rows: list[dict] = []
+    seen: set[tuple] = set()
+    for service in services:
+        for address in service.get("addresses") or ["?"]:
+            key = (
+                service.get("hostname", service["name"]),
+                address,
+                service["interface"],
+                service["port"],
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append({**service, "address": address})
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print("No se anunciaron servicios SSH por mDNS.")
+        return 1
+    print(f"{'NOMBRE':<18} {'HOST':<24} {'DIRECCIÓN':<18} {'IFACE':<6} PUERTO")
+    for row in rows:
+        print(
+            f"{row['name']:<18} "
+            f"{row.get('hostname', row['name']):<24} "
+            f"{row['address']:<18} {row['interface']:<6} {row['port']}"
+        )
+    return 0
+
+
+def cmd_add(args: argparse.Namespace) -> int:
+    data = load_registry()
+    devices = data["devices"]
+    existing = devices.get(args.name, {})
+    hosts = list(dict.fromkeys(args.host))
+    if not hosts:
+        eprint("devlink: indica al menos un --host.")
+        return 1
+    entry = {
+        **existing,
+        "user": args.user,
+        "port": args.port,
+        "hosts": hosts,
+        "tags": [tag.strip() for tag in args.tags.split(",") if tag.strip()],
+        "added_at": existing.get("added_at", now()),
+    }
+    if args.notes:
+        entry["notes"] = args.notes
+    devices[args.name] = entry
+    save_registry(data)
+    print(f"Dispositivo '{args.name}' registrado: {args.user}@{', '.join(hosts)}")
+    return 0
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    data = load_registry()
+    devices = data["devices"]
+    if args.json:
+        print(json.dumps(devices, indent=2))
+        return 0
+    if not devices:
+        print("No hay dispositivos vinculados. Usa `devlink invite` y `devlink add`.")
+        return 0
+    print(f"{'NOMBRE':<16} {'DESTINO':<36} {'TAGS':<18} ÚLTIMO")
+    for name, device in sorted(devices.items()):
+        target = f"{device.get('user', '?')}@{', '.join(hosts_of(device))}"
+        tags = ", ".join(device.get("tags", []))
+        print(f"{name:<16} {target:<36} {tags:<18} {device.get('last_seen', '—')}")
+    return 0
+
+
+def cmd_test(args: argparse.Namespace) -> int:
+    data = load_registry()
+    if not args.all and not args.name:
+        eprint("devlink: indica un dispositivo o usa --all.")
+        return 1
+    names = list(data["devices"]) if args.all else [args.name]
+    if not names:
+        eprint("devlink: no hay dispositivos registrados.")
+        return 1
+    failures = 0
+    results = []
+    for name in names:
+        device = get_device(data, name)
+        remote = "printf 'devlink-ok\\n'; hostname; uname -s; uname -m"
+        try:
+            result = run_remote(device, remote, capture=True)
+        except RuntimeError as exc:
+            failures += 1
+            results.append({"device": name, "ok": False, "error": str(exc)})
+            if not args.json:
+                print(f"✗ {name}: {exc}")
+            continue
+        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        results.append(
+            {
+                "device": name,
+                "ok": True,
+                "host": device.get("last_host"),
+                "output": lines,
+            }
+        )
+        if not args.json:
+            print(f"✓ {name}: {' · '.join(lines)}")
+            if device.get("last_host"):
+                print(f"  vía {device['last_host']}")
+    save_registry(data)
+    if args.json:
+        print(json.dumps(results, indent=2))
+    return 1 if failures else 0
+
+
+def build_remote_command(args: argparse.Namespace) -> str:
+    command = list(args.command)
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        raise SystemExit("devlink: falta el comando después de `--`.")
+    parts: list[str] = []
+    if args.cwd:
+        parts.append(f"cd {shlex.quote(args.cwd)}")
+    if args.env:
+        envs = []
+        for item in args.env:
+            if "=" not in item:
+                raise SystemExit(f"devlink: entorno inválido '{item}' (usa CLAVE=VALOR).")
+            key, value = item.split("=", 1)
+            envs.append(f"{key}={shlex.quote(value)}")
+        parts.append("env " + " ".join(envs))
+    parts.append(shlex.join(command))
+    return " && ".join(parts)
+
+
+def cmd_exec(args: argparse.Namespace) -> int:
+    data = load_registry()
+    device = get_device(data, args.name)
+    remote = build_remote_command(args)
+    started = time.monotonic()
+    try:
+        result = run_remote(device, remote, capture=args.json)
+    except RuntimeError as exc:
+        eprint(f"devlink: {exc}")
+        return 1
+    elapsed = int((time.monotonic() - started) * 1000)
+    save_registry(data)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "device": args.name,
+                    "host": device.get("last_host"),
+                    "exit": result.returncode,
+                    "stdout": result.stdout,
+                    "stderr": result.stderr,
+                    "duration_ms": elapsed,
+                },
+                ensure_ascii=False,
+            )
+        )
+    return result.returncode
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    if not shutil.which("rsync"):
+        eprint("devlink: falta rsync.")
+        return 1
+    data = load_registry()
+    device = get_device(data, args.name)
+    try:
+        host = pick_host(device)
+    except RuntimeError as exc:
+        eprint(f"devlink: {exc}")
+        return 1
+    ssh = " ".join(
+        shlex.quote(part)
+        for part in [
+            "ssh",
+            "-i",
+            str(KEY),
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            f"UserKnownHostsFile={KNOWN_HOSTS}",
+            "-o",
+            "LogLevel=ERROR",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-o",
+            "ControlMaster=auto",
+            "-o",
+            f"ControlPath={CONFIG}/control-%C",
+            "-o",
+            "ControlPersist=120",
+            "-p",
+            str(device.get("port", 22)),
+        ]
+    )
+    remote = f"{device['user']}@{host}"
+    if args.pull:
+        source, destination = f"{remote}:{args.source}", args.destination
+    else:
+        source = args.source
+        if Path(source).is_dir() and not source.endswith("/"):
+            source += "/"
+        destination = f"{remote}:{args.destination}"
+    command = ["rsync", "-az", "-e", ssh]
+    if args.delete:
+        command.append("--delete")
+    for pattern in args.exclude:
+        command.extend(["--exclude", pattern])
+    if args.dry_run:
+        command.append("--dry-run")
+    command.extend([source, destination])
+    result = subprocess.run(command)
+    if result.returncode == 0:
+        device["last_host"] = host
+        device["last_seen"] = now()
+        save_registry(data)
+    return result.returncode
+
+
+def authorized_key_line(
+    allow_from: str | None, no_restrict: bool, restrict_forwarding: bool = False
+) -> str:
+    options: list[str] = []
+    if not no_restrict:
+        options.append(f'from="{allow_from or DEFAULT_FROM}"')
+    options.extend(["no-agent-forwarding", "no-X11-forwarding"])
+    if restrict_forwarding:
+        options.append("no-port-forwarding")
+    return ",".join(options) + " " + public_key()
+
+
+def cmd_enroll(args: argparse.Namespace) -> int:
+    if not shutil.which("ssh-copy-id"):
+        eprint("devlink: falta ssh-copy-id; usa `devlink invite` en su lugar.")
+        return 1
+    temp = CONFIG / "enroll.pub"
+    temp.write_text(
+        authorized_key_line(args.allow_from, args.no_restrict, args.restrict_forwarding)
+        + "\n"
+    )
+    os.chmod(temp, 0o600)
+    command = [
+        "ssh-copy-id",
+        "-i",
+        str(temp),
+        "-p",
+        str(args.port),
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        f"UserKnownHostsFile={KNOWN_HOSTS}",
+        f"{args.user}@{args.host}",
+    ]
+    try:
+        result = subprocess.run(command)
+    finally:
+        temp.unlink(missing_ok=True)
+    if result.returncode != 0:
+        eprint("devlink: no se pudo copiar la clave (¿autenticación por contraseña desactivada?).")
+        eprint("Usa `devlink invite` y ejecuta el bloque en el dispositivo.")
+        return result.returncode
+    data = load_registry()
+    existing = data["devices"].get(args.name, {})
+    data["devices"][args.name] = {
+        **existing,
+        "user": args.user,
+        "port": args.port,
+        "hosts": [args.host],
+        "tags": [tag.strip() for tag in args.tags.split(",") if tag.strip()],
+        "added_at": existing.get("added_at", now()),
+        "last_host": args.host,
+        "last_seen": now(),
+    }
+    save_registry(data)
+    print(f"Dispositivo '{args.name}' vinculado y registrado.")
+    return 0
+
+
+def cmd_run_cli(argv: list[str]) -> int:
+    pre_check = argv[: argv.index("--")] if "--" in argv else argv
+    if "--help" in pre_check or "-h" in pre_check:
+        print(
+            "Uso: devlink run NOMBRE [--src DIR] [--dest DIR] [--cwd DIR] [--delete]\n"
+            "       [--exclude PAT] [--no-default-excludes] [--env K=V] -- COMANDO..."
+        )
+        print("Sincroniza el proyecto y ejecuta el comando en el dispositivo.")
+        return 0
+    if "--" in argv:
+        split = argv.index("--")
+        pre, command = argv[:split], argv[split + 1 :]
+    else:
+        pre, command = argv, []
+    parser = argparse.ArgumentParser(prog="devlink run")
+    parser.add_argument("name")
+    parser.add_argument("--src")
+    parser.add_argument("--dest")
+    parser.add_argument("--cwd")
+    parser.add_argument("--delete", action="store_true")
+    parser.add_argument("--exclude", action="append", default=[])
+    parser.add_argument("--no-default-excludes", action="store_true")
+    parser.add_argument("--env", action="append", default=[])
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(pre)
+    if not command:
+        eprint("devlink: falta el comando después de `--`.")
+        return 1
+    if args.src:
+        if not args.dest:
+            eprint("devlink: --src requiere --dest.")
+            return 1
+        source = args.src
+        if Path(source).is_dir() and not source.endswith("/"):
+            source += "/"
+        data = load_registry()
+        device = get_device(data, args.name)
+        try:
+            host = pick_host(device)
+        except RuntimeError as exc:
+            eprint(f"devlink: {exc}")
+            return 1
+        ssh = " ".join(
+            shlex.quote(part)
+            for part in [
+                "ssh",
+                "-i",
+                str(KEY),
+                "-o",
+                "IdentitiesOnly=yes",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-o",
+                f"UserKnownHostsFile={KNOWN_HOSTS}",
+                "-o",
+                "LogLevel=ERROR",
+                "-o",
+                "ControlMaster=auto",
+                "-o",
+                f"ControlPath={CONFIG}/control-%C",
+                "-o",
+                "ControlPersist=120",
+                "-p",
+                str(device.get("port", 22)),
+            ]
+        )
+        excludes = list(args.exclude)
+        if not args.no_default_excludes:
+            excludes = DEFAULT_EXCLUDES + excludes
+        command_rsync = ["rsync", "-az", "-e", ssh]
+        if args.delete:
+            command_rsync.append("--delete")
+        for pattern in excludes:
+            command_rsync.extend(["--exclude", pattern])
+        command_rsync.extend([source, f"{device['user']}@{host}:{args.dest}"])
+        print(f"Sincronizando {source} → {host}:{args.dest}", file=sys.stderr, flush=True)
+        if args.json:
+            result = subprocess.run(command_rsync, capture_output=True, text=True)
+            if result.returncode != 0:
+                eprint(result.stderr.strip())
+                return result.returncode
+        else:
+            result = subprocess.run(command_rsync)
+            if result.returncode != 0:
+                return result.returncode
+        device["last_host"] = host
+        device["last_seen"] = now()
+        save_registry(data)
+    exec_args = argparse.Namespace(
+        name=args.name,
+        cwd=args.cwd or args.dest,
+        env=args.env,
+        json=args.json,
+        command=command,
+    )
+    return cmd_exec(exec_args)
+
+
+def cmd_remove(args: argparse.Namespace) -> int:
+    data = load_registry()
+    if args.name not in data["devices"]:
+        eprint(f"devlink: no existe '{args.name}'.")
+        return 1
+    del data["devices"][args.name]
+    save_registry(data)
+    print(f"Dispositivo '{args.name}' eliminado del registro.")
+    return 0
+
+
+def cmd_status(_args: argparse.Namespace) -> int:
+    ensure_config()
+    data = load_registry()
+    print(f"Identidad: {fingerprint()}")
+    print(f"Config:    {CONFIG}")
+    print(f"Registro:  {len(data['devices'])} dispositivo(s)")
+    if shutil.which("ip"):
+        result = subprocess.run(
+            ["ip", "-brief", "-4", "addr"], capture_output=True, text=True
+        )
+        for line in result.stdout.splitlines():
+            if line.startswith("eno1") or line.startswith("wlan"):
+                print(f"Red:       {line.strip()}")
+    return 0
+
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    ensure_config()
+    checks = [
+        ("ssh", shutil.which("ssh")),
+        ("ssh-keygen", shutil.which("ssh-keygen")),
+        ("rsync", shutil.which("rsync")),
+        ("avahi-browse", shutil.which("avahi-browse")),
+    ]
+    failed = False
+    for name, path in checks:
+        print(f"{'✓' if path else '✗'} {name}: {path or 'no encontrado'}")
+        failed |= path is None
+    mode = KEY.stat().st_mode & 0o777
+    print(f"{'✓' if mode == 0o600 else '✗'} clave privada: {oct(mode)} (esperado 0o600)")
+    failed |= mode != 0o600
+    print(f"✓ identidad: {fingerprint()}")
+    print(f"✓ registro: {REGISTRY}")
+    return 1 if failed else 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="devlink",
+        description="Vincula dispositivos de la LAN por SSH con una identidad propia.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    init = sub.add_parser("init", help="crea la identidad y el registro")
+    init.set_defaults(func=cmd_init)
+
+    invite = sub.add_parser("invite", help="imprime la clave para autorizar en un dispositivo")
+    invite.add_argument("--allow-from", help="rango(s) de origen permitidos en from=")
+    invite.add_argument("--no-restrict", action="store_true", help="no añade restricción from=")
+    invite.add_argument(
+        "--restrict-forwarding",
+        action="store_true",
+        help="bloquea túneles SSH (no usar con VS Code Remote)",
+    )
+    invite.add_argument("--raw", action="store_true", help="imprime solo el bloque de shell")
+    invite.add_argument("--json", action="store_true", help="salida JSON")
+    invite.set_defaults(func=cmd_invite)
+
+    discover = sub.add_parser("discover", help="busca dispositivos SSH por mDNS")
+    discover.add_argument("--interface", help="filtra por interfaz (eno1, wlan0...)")
+    discover.add_argument("--json", action="store_true")
+    discover.set_defaults(func=cmd_discover)
+
+    add = sub.add_parser("add", help="registra un dispositivo")
+    add.add_argument("name")
+    add.add_argument("--host", action="append", required=True, help="IP o nombre (repetible)")
+    add.add_argument("--user", required=True)
+    add.add_argument("--port", type=int, default=22)
+    add.add_argument("--tags", default="", help="etiquetas separadas por comas")
+    add.add_argument("--notes")
+    add.set_defaults(func=cmd_add)
+
+    listing = sub.add_parser("list", help="lista dispositivos")
+    listing.add_argument("--json", action="store_true")
+    listing.set_defaults(func=cmd_list)
+
+    test = sub.add_parser("test", help="prueba la conexión SSH")
+    test.add_argument("name", nargs="?")
+    test.add_argument("--all", action="store_true")
+    test.add_argument("--json", action="store_true")
+    test.set_defaults(func=cmd_test)
+
+    run = sub.add_parser("run", help="sincroniza y ejecuta en un paso")
+    run.add_argument("rest", nargs=argparse.REMAINDER)
+
+    execute = sub.add_parser("exec", help="ejecuta un comando remoto")
+    execute.add_argument("name")
+    execute.add_argument("--cwd", help="directorio remoto de trabajo")
+    execute.add_argument("--env", action="append", default=[], help="CLAVE=VALOR (repetible)")
+    execute.add_argument("--json", action="store_true")
+    execute.add_argument("command", nargs=argparse.REMAINDER)
+    execute.set_defaults(func=cmd_exec)
+
+    sync = sub.add_parser("sync", help="sincroniza archivos con rsync")
+    sync.add_argument("name")
+    sync.add_argument("source")
+    sync.add_argument("destination")
+    sync.add_argument("--pull", action="store_true", help="trae del dispositivo")
+    sync.add_argument("--delete", action="store_true")
+    sync.add_argument("--exclude", action="append", default=[], help="patrón rsync (repetible)")
+    sync.add_argument("--dry-run", action="store_true")
+    sync.set_defaults(func=cmd_sync)
+
+    enroll = sub.add_parser("enroll", help="copia la clave usando contraseña una vez")
+    enroll.add_argument("name")
+    enroll.add_argument("--host", required=True)
+    enroll.add_argument("--user", required=True)
+    enroll.add_argument("--port", type=int, default=22)
+    enroll.add_argument("--tags", default="")
+    enroll.add_argument("--allow-from")
+    enroll.add_argument("--no-restrict", action="store_true")
+    enroll.add_argument("--restrict-forwarding", action="store_true")
+    enroll.set_defaults(func=cmd_enroll)
+
+    remove = sub.add_parser("remove", help="olvida un dispositivo")
+    remove.add_argument("name")
+    remove.set_defaults(func=cmd_remove)
+
+    status = sub.add_parser("status", help="muestra identidad y redes")
+    status.set_defaults(func=cmd_status)
+
+    doctor = sub.add_parser("doctor", help="comprueba dependencias y permisos")
+    doctor.set_defaults(func=cmd_doctor)
+
+    return parser
+
+
+def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] == "run":
+        try:
+            return cmd_run_cli(sys.argv[2:])
+        except KeyboardInterrupt:
+            return 130
+        except subprocess.CalledProcessError as exc:
+            eprint(f"devlink: falló {' '.join(map(str, exc.cmd))}: {exc}")
+            return 1
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        return 130
+    except subprocess.CalledProcessError as exc:
+        eprint(f"devlink: falló {' '.join(map(str, exc.cmd))}: {exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
