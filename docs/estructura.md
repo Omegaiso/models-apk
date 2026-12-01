@@ -129,7 +129,7 @@ apkstart shared [--json] [--sync] [--open] [--enable on|off] [--dir RUTA]
 apkstart notifications [--json] [--list] [--enable on|off]
 apkstart usb [--json] [--attach VID:PID] [--detach VID:PID] [--clear] [--restart]
 apkstart network [--json] [--proxy URL|none] [--dns IP|none]
-apkstart update [--check] [--json] [--download] [--install --yes]
+apkstart update [--check] [--json] [--download] [--install --yes] [--auto on|off]
 apkstart settings
 apkstart export-log
 ```

@@ -1,9 +1,10 @@
 # Paquetes, CI y actualizaciones (Fase 2)
 
-> **Estado: parcial (2026-12-01).** Ya existen `install.sh`, `.deb`, Arch,
-> CI/release con checksums, `apkstart update --check`, aviso automático cada
-> 24 h y botón en Acerca de. Faltan el primer release publicado, `.rpm`, firma
-> GPG/minisign, instalación automática en todas las distros y rollback.
+> **Estado: beta publicada (2026-12-01).** Release
+> [`v0.1.0-beta.2`](https://github.com/Omegaiso/models-apk/releases/tag/v0.1.0-beta.2)
+> con `.deb`, tarball y `SHA256SUMS`. Ya existen CI/release, `apkstart update
+> --check`, aviso automático cada 24 h y botón en Acerca de. Faltan `.rpm`,
+> firma GPG/minisign, instalación automática en todas las distros y rollback.
 
 ## 1. Objetivos
 
@@ -127,8 +128,9 @@ curl -fsSL .../install.sh | sh -s -- --dry-run
 
 ```bash
 apkstart update --check      # muestra versión actual y disponible
-apkstart update              # descarga e instala (pide confirmación)
-apkstart update --yes        # sin confirmación (scripts/CI)
+apkstart update --download   # baja el .deb o tarball sin instalar
+apkstart update --install --yes  # instala el .deb (Debian/Ubuntu)
+apkstart update --auto on|off     # aviso automático cada 24 h
 ```
 
 - `--check` consulta la API pública de GitHub Releases y compara semver.
@@ -168,7 +170,7 @@ apkstart update --yes        # sin confirmación (scripts/CI)
 
 ## 7. Checklist de implementación
 
-- [ ] Hacer público el repositorio.
+- [x] Hacer público el repositorio.
 - [ ] `packaging/ci/nfpm.yaml` + script de build.
 - [x] `packaging/arch/PKGBUILD` + `.INSTALL`.
 - [x] `install.sh` en la raíz (clona/compila e instala). Falta checksum de release.

@@ -191,6 +191,9 @@ enum Command {
         /// Confirma la instalación sin preguntar.
         #[arg(long)]
         yes: bool,
+        /// Activa/desactiva el aviso automático: on/off.
+        #[arg(long)]
+        auto: Option<String>,
     },
     /// Muestra la ruta de configuración y el estado de la UI de ajustes.
     Settings,
@@ -288,7 +291,8 @@ async fn run(cli: Cli) -> Result<()> {
             download,
             install,
             yes,
-        } => update(&config, check, json, download, install, yes).await,
+            auto,
+        } => update(&config, check, json, download, install, yes, auto).await,
         Command::Settings => settings(&config),
         Command::ExportLog => export_log(&config).await,
     }
@@ -1657,12 +1661,40 @@ fn normalize_network_cli(value: &str) -> Option<String> {
 
 async fn update(
     config: &Config,
-    _check: bool,
+    check: bool,
     json: bool,
     download: bool,
     install: bool,
     yes: bool,
+    auto: Option<String>,
 ) -> Result<()> {
+    let mut config = config.clone();
+    if let Some(value) = auto {
+        config.update_check_enabled = parse_toggle(&value)?;
+        config
+            .save_update_settings()
+            .context("guardando ajustes de actualizaciones")?;
+        if !check && !download && !install {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "update_check_enabled": config.update_check_enabled
+                    }))?
+                );
+            } else {
+                println!(
+                    "Avisos automáticos: {}",
+                    if config.update_check_enabled {
+                        "activados"
+                    } else {
+                        "desactivados"
+                    }
+                );
+            }
+            return Ok(());
+        }
+    }
     let current = env!("CARGO_PKG_VERSION").to_string();
     let current_for_check = current.clone();
     let info = tokio::task::spawn_blocking(move || check_for_update(&current_for_check))

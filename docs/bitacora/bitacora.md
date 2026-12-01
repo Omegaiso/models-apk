@@ -455,7 +455,7 @@
 - **Paquetes y CI**: `packaging/debian/build-deb.sh` (staging + control/postinst/prerm, binarios, desktop, systemd/D-Bus, udev y binfmt), `packaging/arch/PKGBUILD`, `.github/workflows/ci.yml` (fmt/clippy/tests en Ubuntu con GTK) y `release.yml` (tag `v*` → release, `.deb` y tarball).
 - **Detención de Android**: `stop` ya no espera a que ADB quede offline (podía tardar 60 s y dejar QEMU guardando el snapshot en segundo plano). Ahora busca el proceso QEMU por `/proc`, espera su salida real, limita la espera con `shutdown_timeout_secs` (20 s por defecto, `APKSTART_SHUTDOWN_TIMEOUT`) y fuerza SIGTERM/SIGKILL si se agota. Se añadió `RuntimeState::Stopping`; la UI muestra “Deteniendo…” inmediatamente y refresca el estado cada 2 s. Medido: 1–10 s según quickboot.
 - **Pruebas**: `scripts/smoke-dbus.sh` arranca el daemon en un bus privado, con `XDG_DATA_HOME` aislado para que D-Bus no active el servicio instalado. `scripts/cold-boot.sh` valida KVM/arranque en frío y para el runtime con trap.
-- **Verificación**: `cargo fmt --check`, clippy `-D warnings`, 127 tests verdes; cold boot real OK; smoke D-Bus OK; UI de Red arranca sin errores; YAML/shell/JS validados; ventana 800×700 reabierta correctamente; `-http-proxy`/`-dns-server` visibles en `/proc/<qemu>/cmdline`. El worker Mac ejecutó tests/clippy nativos sin GTK (168 s la primera vez, 26 s incremental al afinar la detención) y terminó OK; la UI GTK queda para CI Linux porque la Mac no tiene libadwaita. Release Linux reconstruido en 54 s con 1 job y sin LTO.
+- **Verificación**: `cargo fmt --check`, clippy `-D warnings`, 131 tests verdes; cold boot real OK; smoke D-Bus OK; UI de Red arranca sin errores; YAML/shell/JS validados; ventana 800×700 reabierta correctamente; `-http-proxy`/`-dns-server` visibles en `/proc/<qemu>/cmdline`. El worker Mac ejecutó tests/clippy nativos sin GTK (168 s la primera vez, 26–30 s incrementales) y terminó OK; la UI GTK queda para CI Linux porque la Mac no tiene libadwaita. Release Linux reconstruido en 1m02s con 1 job y sin LTO.
 - **Pendiente**: prueba física de USB (el 8BitDo no estaba presente y falta la regla udev), validar la extensión en GNOME real, probar `.deb` en un host con `dpkg-deb` y ejecutar el workflow de release con un tag. El `.deb` aún no está firmado.
 
 ### 2026-12-01 — Actualizaciones automáticas y release beta 0.1
@@ -464,7 +464,7 @@
 - **Descarga/instalación**: `--download` baja el `.deb` o tarball a `~/.local/share/apkstart/updates`; `--install --yes` ejecuta `sudo apt-get install` solo en Debian/Ubuntu. En Arch/otras distros se indica usar el paquete o el instalador.
 - **Aviso automático**: `apkstartd` comprueba a los 5 min del arranque y luego cada 24 h (`update_check_enabled`, default true). Si hay versión nueva, publica una notificación de escritorio y guarda `last_update_notified` para no repetirla.
 - **UI**: tarjeta de actualizaciones en Acerca de con versión y botón “Buscar actualizaciones”; tarjetas de estado actualizadas.
-- **Release**: versión `0.1.0-beta.1`, tag `v0.1.0-beta.1`; workflow de GitHub Actions con `.deb`, tarball y `SHA256SUMS`, release marcado como prerelease. Pendiente de validar la ejecución real.
+- **Release**: beta 0.1 (`v0.1.0-beta.1`) publicada y verificada: workflow de GitHub Actions en 4m31s, `.deb`, tarball y `SHA256SUMS`; descargas comprobadas con `sha256sum -c`, binario `0.1.0-beta.1` y `apkstart update --check` detectando la release. Se prepara beta 0.2 (`v0.1.0-beta.2`) para probar una actualización realmente disponible.
 
 ---
 

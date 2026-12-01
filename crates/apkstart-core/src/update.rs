@@ -74,6 +74,10 @@ pub fn check_for_update(current: &str) -> Result<UpdateInfo, UpdateError> {
     let output = Command::new("curl")
         .args([
             "-fsSL",
+            "--retry",
+            "2",
+            "--retry-delay",
+            "1",
             "--max-time",
             "15",
             "-H",

@@ -82,6 +82,11 @@ unos **10–20 s**; el primero en frío, **1–2 min**.
 
 ## Instalación
 
+### Beta 0.1
+
+Última release: [v0.1.0-beta.2](https://github.com/Omegaiso/models-apk/releases/tag/v0.1.0-beta.2)
+(`.deb` amd64, tarball x86_64 y `SHA256SUMS`).
+
 ### Paquetes de distro (Fase 2 — aún no publicados)
 
 El objetivo es publicar en GitHub Releases:

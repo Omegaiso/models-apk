@@ -2043,10 +2043,32 @@ fn build_about(tx: &Sender<Msg>) -> gtk::Widget {
     update_button.set_halign(gtk::Align::Start);
     let tx_update = tx.clone();
     update_button.connect_clicked(move |_| spawn_action(tx_update.clone(), &["update", "--check"]));
+    let auto_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let auto_label = gtk::Label::new(Some("Avisarme automáticamente"));
+    auto_label.set_xalign(0.0);
+    auto_label.set_hexpand(true);
+    let auto_switch = gtk::Switch::new();
+    auto_switch.set_valign(gtk::Align::Center);
+    let auto_config = apkstart_core::Config::load().unwrap_or_default();
+    auto_switch.set_active(auto_config.update_check_enabled);
+    let auto_updating = Rc::new(Cell::new(false));
+    auto_row.append(&auto_label);
+    auto_row.append(&auto_switch);
     update_card.append(&update_title);
     update_card.append(&update_sub);
+    update_card.append(&auto_row);
     update_card.append(&update_button);
     body.append(&update_card);
+
+    let tx_auto = tx.clone();
+    let auto_updating_for_signal = Rc::clone(&auto_updating);
+    auto_switch.connect_active_notify(move |switch| {
+        if auto_updating_for_signal.get() {
+            return;
+        }
+        let value = if switch.is_active() { "on" } else { "off" };
+        spawn_action(tx_auto.clone(), &["update", "--auto", value]);
+    });
 
     let grid = ui::flow(2, 300);
     for (eyebrow, value, sub) in [
