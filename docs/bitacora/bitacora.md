@@ -464,7 +464,7 @@
 - **Descarga/instalación**: `--download` baja el `.deb` o tarball a `~/.local/share/apkstart/updates`; `--install --yes` ejecuta `sudo apt-get install` solo en Debian/Ubuntu. En Arch/otras distros se indica usar el paquete o el instalador.
 - **Aviso automático**: `apkstartd` comprueba a los 5 min del arranque y luego cada 24 h (`update_check_enabled`, default true). Si hay versión nueva, publica una notificación de escritorio y guarda `last_update_notified` para no repetirla.
 - **UI**: tarjeta de actualizaciones en Acerca de con versión y botón “Buscar actualizaciones”; tarjetas de estado actualizadas.
-- **Release**: beta 0.1 (`v0.1.0-beta.1`) publicada y verificada: workflow de GitHub Actions en 4m31s, `.deb`, tarball y `SHA256SUMS`; descargas comprobadas con `sha256sum -c`, binario `0.1.0-beta.1` y `apkstart update --check` detectando la release. Se prepara beta 0.2 (`v0.1.0-beta.2`) para probar una actualización realmente disponible.
+- **Release**: beta 0.1 (`v0.1.0-beta.1`) y beta 0.2 (`v0.1.0-beta.2`) publicadas. El primer workflow tardó 4m31s; el de beta 0.2 falló una vez por un 503 del mirror de Ubuntu y el reintento terminó en 3m37s. Assets `.deb`, tarball y `SHA256SUMS` verificados. La instalación beta 0.1 detectó beta 0.2 con `apkstart update --check`, descargó el `.deb` en `~/.local/share/apkstart/updates` y la suma SHA-256 coincidió. El aviso de escritorio del daemon se probará al reinstalar los binarios actuales.
 
 ---
 
