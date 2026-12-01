@@ -247,6 +247,31 @@ Más detalle técnico: [arquitectura](docs/arquitectura.md) ·
 
 Guía ampliada: [instalación y errores](docs/instalacion.md).
 
+## Desinstalación
+
+```bash
+# 1. Detén Android y el daemon del usuario
+apkstart runtime stop 2>/dev/null || true
+systemctl --user disable --now apkstartd.service 2>/dev/null || true
+
+# 2. Quita binarios, systemd/D-Bus, udev y binfmt
+sudo packaging/uninstall.sh
+
+# 3. Borra también datos, configuración e iconos del usuario
+sudo packaging/uninstall.sh --purge
+```
+
+`--purge` no borra `~/ApkStartShared` (son tus archivos). Tampoco desinstala el
+SDK de Android, el AVD, el emulador ni scrcpy.
+
+Si instalaste desde un paquete:
+
+```bash
+sudo apt remove models-apk        # Debian/Ubuntu
+sudo pacman -R models-apk         # Arch
+```
+
+El script instalado también queda en `/usr/local/lib/models-apk/uninstall.sh`.
 ## Documentación
 
 | Documento | Contenido |

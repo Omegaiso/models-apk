@@ -36,6 +36,7 @@ install -Dm644 "$REPO_ROOT/LICENSE" "$PREFIX/share/licenses/models-apk/LICENSE"
 install -Dm755 "$SCRIPT_DIR/binfmt/install.sh" "$PREFIX/lib/models-apk/binfmt/install.sh"
 install -Dm644 "$SCRIPT_DIR/binfmt/models-apk.conf" "$PREFIX/lib/models-apk/binfmt/models-apk.conf"
 install -Dm755 "$SCRIPT_DIR/binfmt/uninstall.sh" "$PREFIX/lib/models-apk/binfmt/uninstall.sh"
+install -Dm755 "$SCRIPT_DIR/uninstall.sh" "$PREFIX/lib/models-apk/uninstall.sh"
 
 tmp_desktop="$(mktemp)"
 tmp_settings="$(mktemp)"

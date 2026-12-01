@@ -319,22 +319,26 @@ instalador como root para lanzar apps: el wrapper baja privilegios.
 ## 7. Desinstalación
 
 ```bash
-# Integración de usuario
+# 1. Integración de usuario: runtime y daemon
 apkstart runtime stop 2>/dev/null || true
-systemctl --user disable --now apkstartd.service
-xdg-mime default '' application/vnd.android.package-archive 2>/dev/null || true
+systemctl --user disable --now apkstartd.service 2>/dev/null || true
 
-# binfmt y binarios del sistema
-sudo packaging/binfmt/uninstall.sh
-sudo rm -f /usr/local/bin/apkstart /usr/local/bin/apkstartd \
-           /usr/local/bin/apkstart-settings
-sudo rm -f /etc/udev/rules.d/99-apkstart-usb.rules
-sudo udevadm control --reload-rules 2>/dev/null || true
+# 2. Integración de sistema (binarios, binfmt, udev, systemd/D-Bus)
+sudo packaging/uninstall.sh
 
-# Datos del usuario (opcional; borra apps, iconos y configuración)
-rm -rf ~/.local/share/apkstart ~/.local/state/apkstart \
-       ~/.config/apkstart
-rm -f ~/.local/share/applications/io.github.apkstart.*.desktop
+# 3. Opcional: datos, configuración, iconos y entradas de usuario
+sudo packaging/uninstall.sh --purge
+```
+
+`packaging/uninstall.sh` también queda instalado como
+`/usr/local/lib/models-apk/uninstall.sh`. No borra `~/ApkStartShared` ni el
+SDK/AVD/emulador/scrcpy.
+
+Si instalaste desde un paquete:
+
+```bash
+sudo apt remove models-apk        # Debian/Ubuntu
+sudo pacman -R models-apk         # Arch
 ```
 
 Los paquetes de distro deben ejecutar el hook de binfmt en `postinst` y

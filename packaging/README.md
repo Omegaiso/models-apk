@@ -34,6 +34,14 @@ PREFIX=/usr sudo packaging/install.sh # /usr
 
 El script de binfmt instala `/etc/binfmt.d/models-apk.conf` y `/usr/local/bin/apkstart-run`, y reinicia `systemd-binfmt.service`. Se ejecuta como root desde el gestor de paquetes.
 
+## Desinstalación
+
+El instalador deja `packaging/uninstall.sh` en `/usr/lib/models-apk/uninstall.sh`
+(o `$PREFIX/lib/models-apk/uninstall.sh`) para instalaciones desde fuente.
+Los paquetes de distro deben eliminar sus propios archivos desde el gestor y no
+ejecutar este script desde `prerm` (podría borrar rutas que dpkg/rpm gestionan).
+`--purge` borra los datos del usuario; sin flag se conservan.
+
 ## Integración por usuario
 
 El registro MIME por defecto (`xdg-mime`) y el servicio `apkstartd` son por usuario. El paquete puede instalar el `.desktop` del handler en `/usr/share/applications/`, pero cada usuario debe ejecutar una vez:
