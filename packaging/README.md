@@ -75,7 +75,7 @@ cargo build --release --locked
 bash packaging/debian/build-deb.sh                 # dist/models-apk_<version>_<arch>.deb
 bash packaging/debian/build-deb.sh target/release dist
 VERSION=0.2.0 DEB_ARCH=amd64 bash packaging/debian/build-deb.sh target/release dist
-sudo apt install ./dist/models-apk_0.1.0-beta.2_amd64.deb
+sudo apt install ./dist/models-apk_0.1.0-beta.3_amd64.deb
 ```
 
 El script no necesita root y no ejecuta `postinst`/`prerm` al generar el paquete.

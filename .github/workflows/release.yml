@@ -56,12 +56,14 @@ jobs:
           staging="$RUNNER_TEMP/$name"
 
           rm -rf "$staging"
-          mkdir -p "$staging"
+          mkdir -p "$staging/target/release"
 
-          install -m755 target/release/apkstart "$staging/apkstart"
-          install -m755 target/release/apkstartd "$staging/apkstartd"
-          install -m755 target/release/apkstart-settings "$staging/apkstart-settings"
+          install -m755 target/release/apkstart "$staging/target/release/apkstart"
+          install -m755 target/release/apkstartd "$staging/target/release/apkstartd"
+          install -m755 target/release/apkstart-settings "$staging/target/release/apkstart-settings"
+          install -m755 install.sh "$staging/install.sh"
           install -m644 LICENSE README.md "$staging/"
+          cp -a packaging "$staging/packaging"
 
           mkdir -p dist
           tar -C "$RUNNER_TEMP" -czf "dist/${name}.tar.gz" "$name"

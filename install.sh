@@ -26,6 +26,11 @@ repo_root() {
         printf '%s\n' "$dir"
         return 0
     fi
+    # Tarball portable del release: binarios ya compilados + packaging/.
+    if [ -x "$dir/target/release/apkstart" ] && [ -d "$dir/packaging" ]; then
+        printf '%s\n' "$dir"
+        return 0
+    fi
     return 1
 }
 

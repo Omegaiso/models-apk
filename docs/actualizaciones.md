@@ -1,7 +1,7 @@
 # Paquetes, CI y actualizaciones (Fase 2)
 
 > **Estado: beta publicada (2026-12-01).** Release
-> [`v0.1.0-beta.2`](https://github.com/Omegaiso/models-apk/releases/tag/v0.1.0-beta.2)
+> [`v0.1.0-beta.3`](https://github.com/Omegaiso/models-apk/releases/tag/v0.1.0-beta.3)
 > con `.deb`, tarball y `SHA256SUMS`. Ya existen CI/release, `apkstart update
 > --check`, aviso automático cada 24 h y botón en Acerca de. Faltan `.rpm`,
 > firma GPG/minisign, instalación automática en todas las distros y rollback.
