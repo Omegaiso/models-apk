@@ -17,5 +17,10 @@ echo "macbuild instalado: $BIN"
 if "$BIN" ping >/dev/null 2>&1; then
   echo "worker de la Mac ya activo"
 else
-  "$BIN" install --concurrency 1
+  echo "macbuild: worker todavía no accesible."
+  echo "  1. autoriza tu clave pública en la Mac (ver CONNECTION.md)"
+  echo "  2. registra la Mac con devlink add"
+  echo "  3. comprueba con: macbuild ping"
+  echo "  Si el worker está caído, el responsable de la Mac ejecuta:"
+  echo "     macbuild install --concurrency 1"
 fi

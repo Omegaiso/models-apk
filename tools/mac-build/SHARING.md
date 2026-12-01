@@ -3,6 +3,10 @@
 La Mac ejecuta los trabajos como el usuario `smartautomata` y la cola tiene
 **concurrencia 1**: los trabajos de todos los compañeros se ponen en fila.
 
+Para un compañero con **Windows + WSL Ubuntu**, sigue la guía paso a paso
+[`CONNECTION.md`](CONNECTION.md); incluye la carpeta que hay que pasarle y cómo
+usar la IP `192.168.184.58` sin depender de mDNS.
+
 ## Requisitos de red
 
 - Mac mini por Ethernet: **`192.168.184.58`** (SSH en el puerto 22).

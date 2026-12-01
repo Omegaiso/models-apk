@@ -112,7 +112,7 @@ ssh -N -L 5173:127.0.0.1:5173 \
   -i ~/.config/devlink/id_ed25519 \
   -o IdentitiesOnly=yes \
   -o UserKnownHostsFile=~/.config/devlink/known_hosts \
-  smartautomata@169.254.190.2
+  smartautomata@192.168.184.58
 ```
 
 Abre `http://127.0.0.1:5173`. Para pararlo:

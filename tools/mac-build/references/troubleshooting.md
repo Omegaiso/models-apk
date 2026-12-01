@@ -4,15 +4,15 @@
 
 ```bash
 devlink test macmini
-ping -I eno1 169.254.190.2
-nmcli -f GENERAL.STATE,IP4.ADDRESS dev show eno1
-devlink discover --interface eno1
+ping -c2 192.168.184.58
+ip -br -4 addr show eno1
+devlink discover
 ```
 
-- `eno1` debe tener `169.254.207.154/16` y estado `conectado`.
+- La Mac debe estar en `192.168.184.58` y el cliente en `192.168.184.0/23`.
+- En WSL usa la IP, no `macmini.local` (mDNS suele fallar).
 - Si no hay IP: `nmcli connection up "Conexión cableada 1"`.
-- Si la Mac cambió de IP: `devlink discover`; el registro ya prueba
-  `macmini.local` como fallback.
+- Si la Mac cambió de IP: `devlink discover` y actualiza con `devlink add`.
 - Si `devlink test` dice `Permission denied (publickey)`: revisa la línea de
   `~/.ssh/authorized_keys` en la Mac, el espacio entre `ssh-ed25519` y `AAA...`,
   permisos `700/600` y el grupo `com.apple.access_ssh`.

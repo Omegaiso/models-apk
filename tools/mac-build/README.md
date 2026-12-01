@@ -10,11 +10,15 @@ encola y consulta. La cola limita la concurrencia para no saturarla.
 ~/.config/opencode/skills/mac-build/
 ├── SKILL.md                     # instrucciones para agentes
 ├── README.md                    # este documento
+├── CONNECTION.md                # onboarding de un compañero (incluye WSL)
+├── SHARING.md                   # claves y seguridad para compartir la Mac
 ├── scripts/
+│   ├── devlink                  # CLI SSH/identidad del cliente
 │   ├── macbuild                 # CLI Linux (submit/status/logs/wait/...)
 │   ├── macbuild-remote          # CLI + daemon macOS (cola)
 │   ├── install-mac.sh           # instalación launchd en la Mac
-│   └── install.sh               # instala macbuild y el worker
+│   ├── install.sh               # instala devlink + macbuild en el cliente
+│   └── mac-btop                 # monitor btop de la Mac por SSH
 ├── references/
 │   ├── deploy-recipes.md
 │   └── troubleshooting.md
@@ -28,16 +32,13 @@ encola y consulta. La cola limita la concurrencia para no saturarla.
 ~/.config/opencode/skills/mac-build/scripts/install.sh
 ```
 
-El script:
+El script instala `devlink` y `macbuild` en `~/.local/bin` y comprueba si el
+worker responde. No instala el worker si aún no tienes la clave autorizada.
 
-1. Enlaza `macbuild` en `~/.local/bin/macbuild`.
-2. Copia `macbuild-remote` a la Mac.
-3. Instala el LaunchAgent `com.smartautomata.macbuildd`.
-4. Arranca el daemon con `concurrency=1`.
-
-Requiere `devlink` ya vinculado con la Mac (`devlink test macmini`). El worker
-corre en la sesión de `smartautomata`; la Mac debe estar despierta y con sesión
-iniciada.
+Para un compañero nuevo, sigue [`CONNECTION.md`](CONNECTION.md) (incluye WSL).
+El responsable de la Mac instala/actualiza el worker con
+`macbuild install --concurrency 1`; corre en la sesión de `smartautomata` y la
+Mac debe estar despierta con sesión iniciada.
 
 ## Uso rápido
 
