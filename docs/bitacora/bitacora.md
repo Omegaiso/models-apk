@@ -463,7 +463,7 @@
 - **Detección**: nuevo módulo `apkstart-core/src/update.rs` que consulta GitHub Releases con `curl`, compara semver (estable vs beta) y expone assets. `apkstart update --check [--json]` muestra versión actual, última, notas y assets.
 - **Descarga/instalación**: `--download` baja el `.deb` o tarball a `~/.local/share/apkstart/updates`; `--install --yes` ejecuta `sudo apt-get install` solo en Debian/Ubuntu. En Arch/otras distros se indica usar el paquete o el instalador.
 - **Aviso automático**: `apkstartd` comprueba a los 5 min del arranque y luego cada 24 h (`update_check_enabled`, default true). Si hay versión nueva, publica una notificación de escritorio y guarda `last_update_notified` para no repetirla.
-- **UI**: tarjeta de actualizaciones en Acerca de con versión y botón “Buscar actualizaciones”; tarjetas de estado actualizadas.
+- **UI**: Acerca de pasa a “Estado actual” con tarjetas de actualizaciones, instalación, sesiones, ventana persistente, multimonitor, carpeta compartida, notificaciones, USB, red, periféricos, iconos, visor y compatibilidad. Incluye versión dinámica, botón “Buscar actualizaciones” y switch de aviso automático.
 - **Release**: beta 0.1 (`v0.1.0-beta.1`) y beta 0.2 (`v0.1.0-beta.2`) publicadas. El primer workflow tardó 4m31s; el de beta 0.2 falló una vez por un 503 del mirror de Ubuntu y el reintento terminó en 3m37s. Assets `.deb`, tarball y `SHA256SUMS` verificados. La instalación beta 0.1 detectó beta 0.2 con `apkstart update --check`, descargó el `.deb` en `~/.local/share/apkstart/updates` y la suma SHA-256 coincidió. El aviso de escritorio del daemon se probará al reinstalar los binarios actuales.
 
 ---
@@ -483,16 +483,18 @@
 | Timer de sincronización atado al binario | Resuelto en gran parte | El daemon hace el sync; el timer solo queda como respaldo si `apkstartd` no está. Repetir `setup` si se mueve el binario. |
 | `./app.apk` requiere root y binfmt | Conocido | Script `packaging/binfmt/install.sh`; no se registró en esta sesión |
 | Activity principal | Resuelto | Se prefiere MAIN+LAUNCHER y se resuelve el alias con `targetActivity`; F-Droid usa `MainActivity` |
-| Daemon y D-Bus | Parcial | `sessions` v3 y adopción de scrcpy resueltas; faltan tests D-Bus de integración y más soak de sesiones |
+| Daemon y D-Bus | Parcial | `sessions` v4 y adopción resueltas; smoke D-Bus automatizado; falta soak largo |
 | Android 15+ endurece displays virtuales | Conocido | Fijar API 34; imagen Google APIs para permitir `adb root` |
 | Imagen Play no redistribuible | Conocido | No empaquetar; descarga y aceptación por el usuario |
 | `FLAG_SECURE` / DRM / anticheat | Conocido | Documentar; no prometer compatibilidad |
 | GPU AMD con `-gpu host` | Por validar | Fallback `swiftshader_indirect`; medir |
 | Ventana negra al abrir una app | Mitigado | Lock por package, runtime serializado y wake/stay-on; 5 launches concurrentes con un solo scrcpy. Queda soak largo |
-| Instaladores y actualizaciones | Parcial | `install.sh` de una línea, `.deb`/PKGBUILD y workflows CI/release; falta firmar y publicar el primer release |
+| Instaladores y actualizaciones | Parcial | Beta 0.1/0.2 publicadas con `.deb`/tarball/checksums y `apkstart update --check`; faltan RPM, firma y rollback |
 | Micrófono del host | Parcial | `-allow-host-audio` + `QEMU_AUDIO_IN_DRV=alsa`; falta prueba audible |
 | Gamepad UHID | Parcial | Detector visual y UHID dentro de Android verificados con 8BitDo; falta prueba en un juego |
 | Carpeta compartida | Nuevo | Sync ADB con baseline tamaño+mtime y conflictos; no detecta cambios con misma firma |
 | Notificaciones | Nuevo | dumpsys + D-Bus; sin respuestas remotas ni cancelación de notificaciones sin tag |
-| USB host | Nuevo | `-usb-passthrough` + udev uaccess; falta prueba física con el emulador |
+| USB host | Parcial | `-usb-passthrough` + udev uaccess; falta prueba física con un dispositivo presente |
 | Multimonitor | Resuelto con extensión GNOME | KWin, Hyprland, Sway y X11 nativos; GNOME Wayland usa la extensión de GNOME Shell |
+| Actualizaciones | Resuelto (beta) | GitHub Releases + semver, aviso diario, descarga `.deb`/tarball y botón en Acerca de |
+| Tamaño de ventana | Parcial | `window_state` sin flex-display; captura KWin 5 min y posición no persistida en Wayland |

@@ -57,8 +57,8 @@ Sin Electron, sin Node y sin el escritorio Android.
 
 El probador lee `/dev/input/js*` sin bloquear y pinta el estado en vivo. La barra superior permite cambiar entre las cinco siluetas; los números de ejes y botones siguen siendo los crudos del dispositivo.
 
-La página **Acerca de** incluye la lista viva de lo pendiente, lo parcial y las limitaciones
-conocidas del MVP.
+La página **Acerca de** incluye el estado actual: resuelto, parcial, pendiente y
+limitaciones conocidas.
 
 ## Requisitos
 
@@ -69,7 +69,7 @@ conocidas del MVP.
 | CPU | 4 hilos | 6–8 hilos |
 | Disco libre | **12 GB** | 20 GB (imagen del sistema + AVD de 6 GB + APKs) |
 | GPU | OpenGL 3.3 / iGPU | GPU con VA-API (mejor decodificación) |
-| Sesión | Wayland | **KDE Plasma Wayland** (probado); GNOME/Hyprland pendientes |
+| Sesión | Wayland | KDE (probado), Hyprland/Sway/X11; GNOME Wayland vía extensión |
 | SDK | Android SDK + imagen API 34 `google_apis` x86_64 | Igual |
 | scrcpy | 5.x | 5.0.1 o superior |
 | Webcam (opcional) | V4L2 (`/dev/video*`) | Para usar la cámara del host en Android |
@@ -82,14 +82,15 @@ unos **10–20 s**; el primero en frío, **1–2 min**.
 
 ## Instalación
 
-### Beta 0.1
+### Beta 0.2
 
 Última release: [v0.1.0-beta.2](https://github.com/Omegaiso/models-apk/releases/tag/v0.1.0-beta.2)
 (`.deb` amd64, tarball x86_64 y `SHA256SUMS`).
 
-### Paquetes de distro (Fase 2 — aún no publicados)
+### Paquetes de distro
 
-El objetivo es publicar en GitHub Releases:
+La beta publica `.deb` amd64 y tarball; los paquetes RPM y de repo Arch
+todavía no están publicados:
 
 ```bash
 # Debian / Ubuntu / derivados
@@ -101,7 +102,7 @@ sudo dnf install ./models-apk-*.x86_64.rpm
 # Arch Linux / derivados
 sudo pacman -U models-apk-*.pkg.tar.zst
 
-# Instalador universal
+# Instalador universal (compila desde fuente)
 curl -fsSL https://raw.githubusercontent.com/Omegaiso/models-apk/main/install.sh | sh
 ```
 
@@ -256,7 +257,7 @@ Guía ampliada: [instalación y errores](docs/instalacion.md).
 | [docs/dependencias.md](docs/dependencias.md) | Dependencias Rust y del sistema, versiones y licencias |
 | [docs/instalacion.md](docs/instalacion.md) | Instalación, AVD, binfmt, desinstalación y errores |
 | [docs/bugs.md](docs/bugs.md) | Bugs encontrados, limitaciones asumidas y estado |
-| [docs/actualizaciones.md](docs/actualizaciones.md) | Diseño de paquetes, CI y actualizaciones (Fase 2) |
+| [docs/actualizaciones.md](docs/actualizaciones.md) | Paquetes, CI, releases y actualizaciones |
 | [docs/desarrollo.md](docs/desarrollo.md) | Compilar, tests, estilo y utilidades de desarrollo |
 | [docs/plan-inicial/](docs/plan-inicial/) | Plan técnico original por fases |
 | [docs/bitacora/bitacora.md](docs/bitacora/bitacora.md) | Historial de decisiones y progreso real |

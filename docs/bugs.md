@@ -145,7 +145,7 @@ el PID muerto y el siguiente `launch` crea un display nuevo.
 
 - **Causa:** SDL/KWin deciden la posición; no hay activation token.
 - **Fix:** `apkstart-engine/src/window.rs` carga un script KWin efímero que busca la ventana por `SDL_APP_ID`/título, la centra en `workspace.activeScreen.geometry` sin redimensionar y asigna `workspace.activeWindow`.
-- **Verificado:** F-Droid se movió al monitor activo (1920,0), quedó centrado y con foco. Solo KDE Wayland; GNOME/Hyprland pendiente.
+- **Verificado:** F-Droid se movió al monitor activo (1920,0), quedó centrado y con foco. KDE, Hyprland, Sway y X11 están cubiertos; GNOME Wayland usa la extensión de `packaging/gnome-shell-extension`.
 
 ---
 

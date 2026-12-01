@@ -41,6 +41,7 @@ cargo run -p apkstart-cli -- shared --sync
 cargo run -p apkstart-cli -- notifications --list
 cargo run -p apkstart-cli -- usb --json
 cargo run -p apkstart-cli -- network --json
+cargo run -p apkstart-cli -- update --check --json
 cargo run -p apkstart-daemon          # apkstartd en primer plano
 cargo run -p apkstart-settings        # UI GTK4
 ```
@@ -62,6 +63,7 @@ El binario es `apkstart` (paquete `apkstart-cli`). `cargo build` deja
 | USB host | `crates/apkstart-engine/src/usb.rs`, `emulator.rs`, `packaging/udev/` |
 | Foco multi-monitor | `crates/apkstart-engine/src/window.rs`, `packaging/gnome-shell-extension/` |
 | Red básica | `config.rs`, `emulator.rs`, `cli/main.rs`, `settings/main.rs` |
+| Actualizaciones | `crates/apkstart-core/src/update.rs`, `apkstartd/src/main.rs`, `cli/main.rs`, `settings/main.rs` |
 | Paquetes y CI | `packaging/debian/`, `packaging/arch/`, `.github/workflows/` |
 | install/sync compartido | `crates/apkstart-app/src/lib.rs` |
 | Daemon, D-Bus, sesiones | `crates/apkstart-daemon/src/` |

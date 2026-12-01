@@ -244,5 +244,5 @@ las unidades de systemd/D-Bus, los `.desktop`, la regla udev
 Está pensado para que los paquetes de distro repliquen exactamente los mismos
 pasos; ver [`packaging/README.md`](../packaging/README.md).
 
-Los instaladores `.deb`, `.rpm`, Arch y el script `install.sh` de la raíz son
-Fase 2; el diseño está en [actualizaciones.md](actualizaciones.md).
+`.deb`, PKGBUILD, `install.sh` y los workflows de CI/release ya existen; RPM,
+firma y actualización automática completa siguen en [actualizaciones.md](actualizaciones.md).

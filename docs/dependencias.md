@@ -42,7 +42,8 @@ Versiones declaradas en `Cargo.toml` (workspace). La UI fija
 | `libadwaita` | 0.9 | Bindings libadwaita | MIT |
 | `png` | 0.18 | Iconos de respaldo | MIT/Apache-2.0 |
 | `rusqlite` | 0.43 | SQLite (feature `bundled`) | MIT |
-| `serde` / `serde_json` | 1.0 | JSON de D-Bus y persistencia | MIT/Apache-2.0 |
+| `serde` / `serde_json` | 1.0 | JSON de D-Bus, persistencia y GitHub | MIT/Apache-2.0 |
+| `semver` | 1.0 | Comparación de versiones de releases | MIT/Apache-2.0 |
 | `tempfile` | 3.0 | Tests | MIT/Apache-2.0 |
 | `thiserror` | 2.0 | Errores tipados | MIT/Apache-2.0 |
 | `tokio` | 1.54 | Runtime async, procesos, timeouts | MIT |
@@ -78,6 +79,7 @@ arrastra su propio parser; no se reimplementa AXML.
 | `udev` + `udevadm` | — | Para USB host | Regla `99-apkstart-usb.rules` (uaccess) y recarga de reglas. |
 | `hyprctl` / `swaymsg` / `xdotool` + `xrandr` | — | Opcional | Recentrado multi-monitor según compositor. |
 | GNOME Shell | 45+ | Opcional | Extensión `packaging/gnome-shell-extension` para GNOME Wayland. |
+| `curl` | — | Para actualizaciones | Consultar GitHub Releases y descargar assets. |
 | `dpkg-dev` / `makepkg` | — | Solo empaquetar | Generar `.deb` y paquete Arch. |
 
 El emulador incluye QEMU; **no** se instala QEMU del sistema. El SDK y la imagen
@@ -107,6 +109,7 @@ Datos medidos, no mínimos garantizados:
 | GTK4 / libadwaita | LGPL-2.1 | Se enlazan dinámicamente. |
 | `resvg` / `usvg` | MPL-2.0 | Sí, como dependencia (copyleft a nivel de archivo). |
 | Crates Rust | MIT/Apache-2.0 (salvo indicación) | Sí. |
+| `semver` | MIT/Apache-2.0 | Sí, como dependencia. |
 
 El proyecto no incluye APK, imágenes de Android, emulador ni binarios de Google
 en el repositorio. `*.apk` está en `.gitignore`.

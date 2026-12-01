@@ -2035,9 +2035,10 @@ fn build_about(tx: &Sender<Msg>) -> gtk::Widget {
     let update_title = gtk::Label::new(Some("Actualizaciones"));
     update_title.add_css_class("card-title");
     update_title.set_xalign(0.0);
-    let update_sub = ui::note(
-        "Comprueba GitHub Releases al arrancar y cada 24 h; si hay una versión nueva, avisa en el escritorio.",
-    );
+    let update_sub = ui::note(&format!(
+        "GitHub Releases v{}. Comprueba al arrancar y cada 24 h; si hay una versión nueva, avisa en el escritorio.",
+        env!("CARGO_PKG_VERSION")
+    ));
     let update_button = gtk::Button::with_label("Buscar actualizaciones");
     update_button.add_css_class("suggested-action");
     update_button.set_halign(gtk::Align::Start);
@@ -2081,32 +2082,46 @@ fn build_about(tx: &Sender<Msg>) -> gtk::Widget {
     }
     body.append(&grid);
 
-    body.append(&ui::section("Pendiente y parcial"));
+    body.append(&ui::section("Estado actual"));
     body.append(&ui::note(
-        "Parcial: funciona con límites conocidos. Pendiente: aún no implementado. Limitación: fuera del alcance del MVP.",
+        "Resuelto: verificado. Parcial: funciona con límites conocidos. Pendiente: aún no implementado. Limitación: fuera del alcance del MVP.",
     ));
     let status_grid = ui::flow(2, 300);
     for (eyebrow, value, sub, badge, class) in [
         (
             "DISTRIBUCIÓN",
-            "Detección de actualizaciones",
-            "GitHub Releases + aviso en el escritorio; `apkstart update --check`.",
-            "parcial",
+            "Actualizaciones",
+            "GitHub Releases v0.1.0-beta.2, aviso cada 24 h y descarga .deb/tarball.",
+            "beta",
             "accent",
         ),
         (
             "DISTRIBUCIÓN",
             "Paquetes .deb · Arch · CI",
-            ".deb y PKGBUILD listos; CI/release por tag. RPM y firma pendientes.",
+            ".deb, tarball, PKGBUILD y workflow por tag; RPM y firma pendientes.",
             "parcial",
             "warn",
         ),
         (
-            "SESIONES",
-            "Persistencia y adopción",
-            "scrcpy se adopta tras reiniciar el daemon; tabla sessions v3 y KillMode=process.",
+            "INSTALACIÓN",
+            "Instalador y servicios",
+            "install.sh, binfmt, udev, systemd/D-Bus y .desktop.",
             "resuelto",
             "ok",
+        ),
+        (
+            "SESIONES",
+            "Persistencia y adopción",
+            "scrcpy se adopta tras reiniciar el daemon; sessions v4 y KillMode=process.",
+            "resuelto",
+            "ok",
+        ),
+        (
+            "VENTANA",
+            "Tamaño persistente",
+            "window_state sin flex-display; KWin/Hyprland/Sway/X11. La posición no se guarda en Wayland.",
+            "parcial",
+            "warn",
         ),
         (
             "MULTIMONITOR",
@@ -2118,21 +2133,28 @@ fn build_about(tx: &Sender<Msg>) -> gtk::Widget {
         (
             "ARCHIVOS",
             "Carpeta compartida",
-            "~/ApkStartShared ↔ /sdcard/ApkStartShared por ADB.",
+            "~/ApkStartShared ↔ /sdcard/ApkStartShared por ADB, con conflictos preservados.",
             "resuelto",
             "ok",
         ),
         (
             "NOTIFICACIONES",
             "Android → escritorio",
-            "dumpsys + org.freedesktop.Notifications con Abrir/Descartar.",
+            "dumpsys + org.freedesktop.Notifications con Abrir/Descartar; sin respuestas remotas.",
             "resuelto",
             "ok",
         ),
         (
+            "USB",
+            "USB host",
+            "-usb-passthrough, CLI y regla udev; falta la prueba física con un dispositivo.",
+            "parcial",
+            "warn",
+        ),
+        (
             "RED",
             "Proxy, DNS y puertos",
-            "Proxy HTTP y DNS configurables; VPN, puertos y LAN siguen pendientes.",
+            "Proxy HTTP y DNS configurables; VPN, puertos y LAN/mDNS siguen pendientes.",
             "parcial",
             "warn",
         ),
@@ -2151,25 +2173,18 @@ fn build_about(tx: &Sender<Msg>) -> gtk::Widget {
             "ok",
         ),
         (
-            "PLAY STORE",
-            "Imagen no redistribuible",
-            "El usuario instala y acepta el SDK de Google.",
-            "limitación",
-            "hot",
+            "VISOR",
+            "Visor propio",
+            "Hoy se usa scrcpy; el visor nativo con posición/tamaño completo es Fase 3.",
+            "pendiente",
+            "",
         ),
         (
             "COMPATIBILIDAD",
-            "ARM-only · DRM · anticheat",
-            "El motor x86_64 no ejecuta binarios ARM; DRM/anticheat puede fallar.",
+            "Play Store · ARM · DRM",
+            "La imagen no lleva Play; el motor x86_64 no ejecuta binarios ARM; DRM/anticheat puede fallar.",
             "limitación",
             "hot",
-        ),
-        (
-            "VISOR",
-            "Visor propio",
-            "Hoy se usa scrcpy; el visor nativo es Fase 3.",
-            "pendiente",
-            "",
         ),
     ] {
         ui::flow_add(
