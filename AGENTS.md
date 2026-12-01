@@ -25,6 +25,7 @@ cargo run -p apkstart-cli -- shared --sync
 cargo run -p apkstart-cli -- notifications --list
 cargo run -p apkstart-cli -- usb --json
 cargo run -p apkstart-cli -- network --json
+cargo run -p apkstart-cli -- update --check --json
 cargo run -p apkstart-cli -- runtime restart
 cargo run -p apkstart-daemon            # apkstartd en primer plano
 cargo run -p apkstart-settings          # UI GTK4/libadwaita
@@ -66,6 +67,7 @@ target/debug/apkstart runtime stop
 - **Launch concurrente:** `Manager` usa un lock por package durante comprobación + arranque + spawn, y `operation` serializa el arranque del runtime. No vuelvas a soltar el lock entre `ensure_running` y `ScrcpySession::spawn`; es la causa histórica de la ventana negra.
 - **Tamaño de ventana:** `window_state` se aplica al reabrir con `--window-width/height` y sin `--flex-display` (scrcpy 5.0.1 los rechaza juntos). KWin reporta el tamaño cliente por D-Bus durante 5 min; Hyprland/Sway/X11 lo guardan al colocar. No hay posición absoluta en Wayland.
 - **Red básica:** `http_proxy`/`dns_server` se traducen a `-http-proxy`/`-dns-server`; vacío o `none` hereda el host. VPN/LAN/puertos siguen fuera del MVP.
+- **Actualizaciones:** `apkstart update --check` consulta GitHub Releases con `curl` y compara semver; el daemon avisa por notificación cada 24 h (config `update_check_enabled`, default true) y no instala nada solo. `--download` baja `.deb`/tarball; `--install --yes` solo Debian/Ubuntu. El release se dispara con tag `v*` y publica `.deb`, tarball y `SHA256SUMS`.
 - **Detención:** `AndroidEmulator::stop` espera al proceso QEMU real (no solo a que ADB quede offline), con `shutdown_timeout_secs` (20 por defecto) y SIGTERM/SIGKILL de emergencia. Mientras dura, `RuntimeState::Stopping` y la UI muestran “Deteniendo…”. No vuelvas a esperar 60 s con `adb get-state`.
 - **Foco/posición KDE:** `apkstart-engine/src/window.rs` carga un script KWin efímero que busca la ventana por `SDL_APP_ID`/título, la centra en `workspace.activeScreen.geometry` sin redimensionar y asigna `workspace.activeWindow`. Funciona en KDE Wayland y X11; el resto de entornos se cubre en el punto de multimonitor.
 - **Entorno gráfico del daemon:** si `DISPLAY`/`WAYLAND_DISPLAY` faltan, `apkstart-engine/src/display.rs` los deduce de `/tmp/.X11-unix` y `$XDG_RUNTIME_DIR/wayland-*` y los pasa a emulador/scrcpy. No asumas que systemd importó el entorno de la sesión al arrancar.

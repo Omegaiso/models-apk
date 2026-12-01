@@ -68,6 +68,13 @@ jobs:
           rm -rf "$staging"
           ls -l dist
 
+      - name: Generar checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum *.deb *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
       - name: Subir artefactos de la ejecución
         uses: actions/upload-artifact@v4
         with:
@@ -75,6 +82,7 @@ jobs:
           path: |
             dist/*.deb
             dist/*.tar.gz
+            dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
 
@@ -82,8 +90,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: models-apk ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, 'beta') }}
           files: |
             dist/*.deb
             dist/*.tar.gz
+            dist/SHA256SUMS
           generate_release_notes: true
           fail_on_unmatched_files: true

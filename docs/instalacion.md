@@ -268,6 +268,21 @@ gnome-extensions enable apkstart@omegai.github.io
 En Wayland hay que cerrar sesión y volver a entrar para que GNOME Shell cargue la
 extensión. En KDE, Hyprland, Sway y X11 no hace falta.
 
+**Actualizaciones.** El daemon comprueba GitHub Releases al arrancar (5 min) y
+cada 24 h; si hay una versión nueva, publica una notificación de escritorio. La
+comprobación manual:
+
+```bash
+apkstart update --check
+apkstart update --check --json
+apkstart update --download       # baja .deb o tarball
+apkstart update --install --yes  # solo Debian/Ubuntu
+```
+
+El aviso automático se desactiva con `update_check_enabled = false` o
+`APKSTART_UPDATE_CHECK=off`. La instalación automática solo está soportada para
+`.deb`; en Arch usa el PKGBUILD y en el resto, el tarball/instalador.
+
 ## 5.2. Paquetes de distribución
 
 El release de GitHub genera un `.deb` y un tarball portable. Para construirlos

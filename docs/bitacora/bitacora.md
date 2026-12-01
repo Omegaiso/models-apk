@@ -458,6 +458,14 @@
 - **Verificación**: `cargo fmt --check`, clippy `-D warnings`, 127 tests verdes; cold boot real OK; smoke D-Bus OK; UI de Red arranca sin errores; YAML/shell/JS validados; ventana 800×700 reabierta correctamente; `-http-proxy`/`-dns-server` visibles en `/proc/<qemu>/cmdline`. El worker Mac ejecutó tests/clippy nativos sin GTK (168 s la primera vez, 26 s incremental al afinar la detención) y terminó OK; la UI GTK queda para CI Linux porque la Mac no tiene libadwaita. Release Linux reconstruido en 54 s con 1 job y sin LTO.
 - **Pendiente**: prueba física de USB (el 8BitDo no estaba presente y falta la regla udev), validar la extensión en GNOME real, probar `.deb` en un host con `dpkg-deb` y ejecutar el workflow de release con un tag. El `.deb` aún no está firmado.
 
+### 2026-12-01 — Actualizaciones automáticas y release beta 0.1
+
+- **Detección**: nuevo módulo `apkstart-core/src/update.rs` que consulta GitHub Releases con `curl`, compara semver (estable vs beta) y expone assets. `apkstart update --check [--json]` muestra versión actual, última, notas y assets.
+- **Descarga/instalación**: `--download` baja el `.deb` o tarball a `~/.local/share/apkstart/updates`; `--install --yes` ejecuta `sudo apt-get install` solo en Debian/Ubuntu. En Arch/otras distros se indica usar el paquete o el instalador.
+- **Aviso automático**: `apkstartd` comprueba a los 5 min del arranque y luego cada 24 h (`update_check_enabled`, default true). Si hay versión nueva, publica una notificación de escritorio y guarda `last_update_notified` para no repetirla.
+- **UI**: tarjeta de actualizaciones en Acerca de con versión y botón “Buscar actualizaciones”; tarjetas de estado actualizadas.
+- **Release**: versión `0.1.0-beta.1`, tag `v0.1.0-beta.1`; workflow de GitHub Actions con `.deb`, tarball y `SHA256SUMS`, release marcado como prerelease. Pendiente de validar la ejecución real.
+
 ---
 
 ## 6. Bloqueos y riesgos activos

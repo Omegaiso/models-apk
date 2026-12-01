@@ -7,7 +7,9 @@ use std::process::{Command as ProcessCommand, Stdio};
 use anyhow::{Context, Result, bail};
 use apkstart_apk::read_apk;
 use apkstart_app::{SyncReport, install_apk, sync_apps};
-use apkstart_core::{Config, Db, DesktopPaths, UsbPassthrough, now_unix};
+use apkstart_core::{
+    Config, Db, DesktopPaths, UsbPassthrough, check_for_update, download_asset, now_unix,
+};
 use apkstart_engine::{
     Adb, AndroidEmulator, Check, ScrcpyOptions, ScrcpySession, SharedFolder, list_host_devices,
     parse_dumpsys,
@@ -172,6 +174,24 @@ enum Command {
         #[arg(long)]
         dns: Option<String>,
     },
+    /// Comprueba y descarga/instala actualizaciones desde GitHub Releases.
+    Update {
+        /// Solo comprueba; es el comportamiento por defecto.
+        #[arg(long)]
+        check: bool,
+        /// Salida JSON.
+        #[arg(long)]
+        json: bool,
+        /// Descarga el asset compatible sin instalarlo.
+        #[arg(long)]
+        download: bool,
+        /// Instala el .deb descargado (requiere --yes y Debian/Ubuntu).
+        #[arg(long)]
+        install: bool,
+        /// Confirma la instalación sin preguntar.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Muestra la ruta de configuración y el estado de la UI de ajustes.
     Settings,
     /// Exporta logs y diagnóstico a un directorio.
@@ -262,6 +282,13 @@ async fn run(cli: Cli) -> Result<()> {
             restart,
         } => usb(&config, json, attach, detach, clear, restart).await,
         Command::Network { json, proxy, dns } => network(&config, json, proxy, dns).await,
+        Command::Update {
+            check,
+            json,
+            download,
+            install,
+            yes,
+        } => update(&config, check, json, download, install, yes).await,
         Command::Settings => settings(&config),
         Command::ExportLog => export_log(&config).await,
     }
@@ -1626,6 +1653,101 @@ fn normalize_network_cli(value: &str) -> Option<String> {
     } else {
         Some(trimmed.to_string())
     }
+}
+
+async fn update(
+    config: &Config,
+    _check: bool,
+    json: bool,
+    download: bool,
+    install: bool,
+    yes: bool,
+) -> Result<()> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let current_for_check = current.clone();
+    let info = tokio::task::spawn_blocking(move || check_for_update(&current_for_check))
+        .await
+        .context("esperando la comprobación de actualizaciones")?
+        .map_err(anyhow::Error::msg)?;
+
+    if json {
+        println!("{}", serde_json::to_string(&info)?);
+    } else {
+        println!("models-apk {current}");
+        println!("Última release: {} ({})", info.latest, info.tag);
+        if info.available {
+            println!(
+                "Actualización disponible: {} → {}",
+                info.current, info.latest
+            );
+        } else {
+            println!("Estás al día.");
+        }
+        if let Some(published) = &info.published_at {
+            println!("Publicada: {published}");
+        }
+        if info.prerelease {
+            println!("Canal: beta/prerelease");
+        }
+        if !info.notes.trim().is_empty() {
+            println!();
+            println!(
+                "{}",
+                info.notes.lines().take(12).collect::<Vec<_>>().join("\n")
+            );
+        }
+        if !info.assets.is_empty() {
+            println!();
+            println!("Assets:");
+            for asset in &info.assets {
+                println!("  {} ({} bytes)", asset.name, asset.size);
+            }
+        }
+        if !info.html_url.is_empty() {
+            println!();
+            println!("Release: {}", info.html_url);
+        }
+    }
+
+    if !download && !install {
+        return Ok(());
+    }
+    if !info.available {
+        println!("No hay una versión nueva que descargar.");
+        return Ok(());
+    }
+    let asset = if install {
+        info.deb_asset()
+            .ok_or_else(|| anyhow::anyhow!("esta release no tiene un .deb amd64; usa --download"))?
+    } else {
+        info.deb_asset()
+            .or_else(|| info.tarball_asset())
+            .ok_or_else(|| anyhow::anyhow!("la release no tiene un asset compatible"))?
+    };
+    let dest = config.data_dir.join("updates").join(&asset.name);
+    let path = download_asset(asset, &dest).map_err(anyhow::Error::msg)?;
+    println!("Descargado: {}", path.display());
+
+    if install {
+        if !yes {
+            bail!("--install requiere --yes para confirmar");
+        }
+        if !Path::new("/etc/debian_version").exists() {
+            bail!(
+                "la instalación automática solo está soportada en Debian/Ubuntu; instala el .deb manualmente"
+            );
+        }
+        let status = ProcessCommand::new("sudo")
+            .args(["apt-get", "install", "-y"])
+            .arg(&path)
+            .status()
+            .context("ejecutando sudo apt-get install")?;
+        if !status.success() {
+            bail!("apt-get install falló con {status}");
+        }
+        println!("Actualización instalada. Reinicia apkstart-settings y el daemon.");
+    }
+    Ok(())
 }
 
 fn parse_toggle(value: &str) -> Result<bool> {

@@ -348,6 +348,28 @@ fn parse_notification_key(key: &str) -> Option<(String, i64, Option<String>, i32
     Some((package, id, tag, user))
 }
 
+/// Publica una notificación del propio models-apk en el escritorio.
+/// Se usa para avisar de una actualización disponible sin abrir la UI.
+pub async fn send_desktop_notification(summary: &str, body: &str) -> zbus::Result<()> {
+    let connection = zbus::Connection::session().await?;
+    let proxy = NotificationsProxy::new(&connection).await?;
+    let actions = ["default", "Abrir"];
+    let hints: HashMap<&str, Variant<'_>> = HashMap::new();
+    proxy
+        .notify(
+            "models-apk",
+            0,
+            "system-software-update",
+            summary,
+            body,
+            &actions,
+            hints,
+            -1,
+        )
+        .await?;
+    Ok(())
+}
+
 pub async fn run(manager: Arc<Manager>) {
     let config = manager.config().clone();
     if !config.notifications_enabled {

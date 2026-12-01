@@ -39,6 +39,7 @@ Sin Electron, sin Node y sin el escritorio Android.
 - **Red básica**: proxy HTTP y DNS configurables con `apkstart network`.
 - **Ventana persistente**: guarda el tamaño cliente y lo reaplica al reabrir (sin flex-display).
 - **GNOME Wayland**: extensión de GNOME Shell para centrar/enfocar las ventanas.
+- **Actualizaciones**: comprobación de GitHub Releases, aviso en el escritorio y `apkstart update --check`.
 
 ## Capturas
 

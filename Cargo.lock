@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "apkstart-apk"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "apk-info",
  "apk-info-xml",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "apkstart-app"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "apkstart-apk",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "apkstart-cli"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "apkstart-apk",
@@ -185,11 +185,12 @@ dependencies = [
 
 [[package]]
 name = "apkstart-core"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "dirs",
  "png 0.18.1",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -199,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "apkstart-daemon"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "apkstart-app",
  "apkstart-core",
@@ -214,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "apkstart-engine"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "apkstart-core",
  "libc",
@@ -228,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "apkstart-settings"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "apkstart-core",
  "dirs",

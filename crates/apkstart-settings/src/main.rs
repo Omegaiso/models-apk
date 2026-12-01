@@ -301,7 +301,7 @@ fn build_ui(app: &adw::Application) {
     let peripherals_page = build_peripherals(&tx, &window);
     let integration_page = build_integration(&tx);
     let diagnostics_page = build_diagnostics(&tx);
-    let about = build_about();
+    let about = build_about(&tx);
 
     stack.add_named(&home.root, Some("home"));
     stack.add_named(&apps_page.root, Some("apps"));
@@ -2001,7 +2001,7 @@ fn build_diagnostics(tx: &Sender<Msg>) -> DiagnosticsPage {
     }
 }
 
-fn build_about() -> gtk::Widget {
+fn build_about(tx: &Sender<Msg>) -> gtk::Widget {
     let body = ui::page_body();
     let head = ui::header(
         "ABOUT",
@@ -2031,6 +2031,23 @@ fn build_about() -> gtk::Widget {
     hero.append(&content);
     body.append(&hero);
 
+    let update_card = ui::card();
+    let update_title = gtk::Label::new(Some("Actualizaciones"));
+    update_title.add_css_class("card-title");
+    update_title.set_xalign(0.0);
+    let update_sub = ui::note(
+        "Comprueba GitHub Releases al arrancar y cada 24 h; si hay una versión nueva, avisa en el escritorio.",
+    );
+    let update_button = gtk::Button::with_label("Buscar actualizaciones");
+    update_button.add_css_class("suggested-action");
+    update_button.set_halign(gtk::Align::Start);
+    let tx_update = tx.clone();
+    update_button.connect_clicked(move |_| spawn_action(tx_update.clone(), &["update", "--check"]));
+    update_card.append(&update_title);
+    update_card.append(&update_sub);
+    update_card.append(&update_button);
+    body.append(&update_card);
+
     let grid = ui::flow(2, 300);
     for (eyebrow, value, sub) in [
         ("PROYECTO", "models-apk", "Gestor Android para Linux"),
@@ -2050,17 +2067,17 @@ fn build_about() -> gtk::Widget {
     for (eyebrow, value, sub, badge, class) in [
         (
             "DISTRIBUCIÓN",
-            "Actualizaciones automáticas",
-            "Comprobación de versión y descarga desde GitHub Releases. Fase 2.",
-            "pendiente",
-            "",
+            "Detección de actualizaciones",
+            "GitHub Releases + aviso en el escritorio; `apkstart update --check`.",
+            "parcial",
+            "accent",
         ),
         (
             "DISTRIBUCIÓN",
-            "Paquetes .deb · .rpm · Arch",
-            "Instaladores por distro y script curl. Fase 2.",
-            "pendiente",
-            "",
+            "Paquetes .deb · Arch · CI",
+            ".deb y PKGBUILD listos; CI/release por tag. RPM y firma pendientes.",
+            "parcial",
+            "warn",
         ),
         (
             "SESIONES",
@@ -2071,29 +2088,29 @@ fn build_about() -> gtk::Widget {
         ),
         (
             "MULTIMONITOR",
-            "KDE Wayland: monitor activo",
-            "Helper KWin recentra y enfoca la ventana; GNOME/Hyprland pendientes.",
-            "parcial",
-            "warn",
+            "KDE, Hyprland, Sway y GNOME",
+            "Helper nativo + extensión GNOME para centrar y enfocar.",
+            "resuelto",
+            "ok",
         ),
         (
             "ARCHIVOS",
             "Carpeta compartida",
-            "~/ApkStartShared y arrastrar archivos. Fase 4.",
-            "pendiente",
-            "",
+            "~/ApkStartShared ↔ /sdcard/ApkStartShared por ADB.",
+            "resuelto",
+            "ok",
         ),
         (
             "NOTIFICACIONES",
             "Android → escritorio",
-            "Reenvío de notificaciones Android al escritorio. Fase 4.",
-            "pendiente",
-            "",
+            "dumpsys + org.freedesktop.Notifications con Abrir/Descartar.",
+            "resuelto",
+            "ok",
         ),
         (
             "RED",
             "Proxy, DNS y puertos",
-            "LAN, mDNS y Chromecast limitados por NAT. Fase 4.",
+            "Proxy HTTP y DNS configurables; VPN, puertos y LAN siguen pendientes.",
             "parcial",
             "warn",
         ),
@@ -2107,9 +2124,9 @@ fn build_about() -> gtk::Widget {
         (
             "ICONOS",
             "Adaptive icons",
-            "Densidad máxima y composición bitmap; un foreground vectorial usa el fallback con inicial.",
-            "parcial",
-            "warn",
+            "Bitmap y VectorDrawable con gradientes, grupos y clip-paths.",
+            "resuelto",
+            "ok",
         ),
         (
             "PLAY STORE",

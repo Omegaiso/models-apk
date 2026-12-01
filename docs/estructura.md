@@ -129,6 +129,7 @@ apkstart shared [--json] [--sync] [--open] [--enable on|off] [--dir RUTA]
 apkstart notifications [--json] [--list] [--enable on|off]
 apkstart usb [--json] [--attach VID:PID] [--detach VID:PID] [--clear] [--restart]
 apkstart network [--json] [--proxy URL|none] [--dns IP|none]
+apkstart update [--check] [--json] [--download] [--install --yes]
 apkstart settings
 apkstart export-log
 ```
@@ -207,6 +208,7 @@ borrado sin leer todo el contenido en cada pasada.
 | `APKSTART_HTTP_PROXY` | — | proxy HTTP del emulador (`-http-proxy`) |
 | `APKSTART_DNS_SERVER` | — | DNS del emulador (`-dns-server`) |
 | `APKSTART_SHUTDOWN_TIMEOUT` | `20` | segundos máximos de espera a QEMU al detener; luego SIGTERM/SIGKILL |
+| `APKSTART_UPDATE_CHECK` | `true` | comprobación automática de GitHub Releases al arrancar/cada 24 h |
 | `APKSTART_USB_PASSTHROUGH` | — | lista `VID:PID,VID:PID` para el emulador |
 | `QEMU_AUDIO_IN_DRV` | `alsa` (si el micrófono está activo) | backend de entrada del emulador; `pa` falla en algunos hosts PipeWire |
 | `APKSTART_SCRCPY` | autodetectado | binario scrcpy |

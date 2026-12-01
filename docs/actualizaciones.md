@@ -1,9 +1,9 @@
 # Paquetes, CI y actualizaciones (Fase 2)
 
-> **Estado: parcial (2026-12-01).** Ya existen `install.sh` de una línea,
-> `packaging/debian/build-deb.sh`, `packaging/arch/PKGBUILD`, CI y workflow de
-> release. Faltan publicar el primer release, el `.rpm`, firmas/checksums y el
-> actualizador dentro de la app.
+> **Estado: parcial (2026-12-01).** Ya existen `install.sh`, `.deb`, Arch,
+> CI/release con checksums, `apkstart update --check`, aviso automático cada
+> 24 h y botón en Acerca de. Faltan el primer release publicado, `.rpm`, firma
+> GPG/minisign, instalación automática en todas las distros y rollback.
 
 ## 1. Objetivos
 
@@ -174,7 +174,7 @@ apkstart update --yes        # sin confirmación (scripts/CI)
 - [x] `install.sh` en la raíz (clona/compila e instala). Falta checksum de release.
 - [x] `.github/workflows/release.yml` con test + `.deb` + tarball. Falta matrix RPM.
 - [ ] `CHANGELOG.md` y notas de release.
-- [ ] `apkstart update --check` (cliente GitHub + semver).
-- [ ] Bloque de actualizaciones en la UI y ajuste persistido.
-- [ ] Firma/checksum y documentación de rollback.
+- [x] `apkstart update --check` (cliente GitHub + semver, descarga `.deb`/tarball).
+- [x] Botón de actualizaciones en Acerca de y comprobación automática cada 24 h; falta toggle visual.
+- [x] `SHA256SUMS` en el release; firma y rollback siguen pendientes.
 - [ ] Probar instalación limpia en Debian, Fedora y Arch (VM/contenedor).

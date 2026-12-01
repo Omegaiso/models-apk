@@ -81,6 +81,8 @@ pub struct Config {
     pub shared_max_mb: u64,
     /// Reenviar notificaciones de apps Android al escritorio.
     pub notifications_enabled: bool,
+    /// Consultar GitHub Releases al arrancar/cada 24 h y avisar si hay versión nueva.
+    pub update_check_enabled: bool,
     /// Dispositivos USB del host pasados al emulador al arrancar.
     pub usb_passthrough: Vec<UsbPassthrough>,
     /// Proxy HTTP del emulador (`-http-proxy`). `None` = heredar el NAT del host.
@@ -166,6 +168,7 @@ impl Default for Config {
             shared_guest_dir: "/sdcard/ApkStartShared".to_string(),
             shared_max_mb: 256,
             notifications_enabled: true,
+            update_check_enabled: true,
             usb_passthrough: Vec::new(),
             http_proxy: None,
             dns_server: None,
@@ -335,6 +338,14 @@ impl Config {
         )])
     }
 
+    /// Guarda el interruptor de comprobación automática de actualizaciones.
+    pub fn save_update_settings(&self) -> Result<()> {
+        self.save_values(&[(
+            "update_check_enabled",
+            toml::Value::Boolean(self.update_check_enabled),
+        )])
+    }
+
     /// Guarda la lista de dispositivos USB pasados al emulador.
     pub fn save_usb_settings(&self) -> Result<()> {
         let devices = toml::Value::try_from(&self.usb_passthrough)
@@ -451,6 +462,9 @@ impl Config {
         }
         if let Ok(value) = env::var("APKSTART_NOTIFICATIONS") {
             self.notifications_enabled = truthy(&value);
+        }
+        if let Ok(value) = env::var("APKSTART_UPDATE_CHECK") {
+            self.update_check_enabled = truthy(&value);
         }
         if let Ok(value) = env::var("APKSTART_USB_PASSTHROUGH") {
             self.usb_passthrough = parse_usb_list(&value);
@@ -635,6 +649,7 @@ mod tests {
         assert!(config.shared_enabled);
         assert_eq!(config.shared_guest_dir, "/sdcard/ApkStartShared");
         assert!(config.notifications_enabled);
+        assert!(config.update_check_enabled);
         assert!(config.usb_passthrough.is_empty());
         assert!(config.http_proxy.is_none());
         assert!(config.dns_server.is_none());

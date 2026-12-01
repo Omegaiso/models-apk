@@ -35,7 +35,7 @@ tiene prioridad. La arquitectura sale de `dpkg --print-architecture` (o
 ## Instalación
 
 ```bash
-sudo apt install ./dist/models-apk_0.1.0_amd64.deb
+sudo apt install ./dist/models-apk_0.1.0-beta.1_amd64.deb
 ```
 
 Después, cada usuario ejecuta una vez:
