@@ -1,0 +1,9 @@
+{
+  "name": "stress-lab",
+  "private": true,
+  "type": "module",
+  "description": "Pruebas de carga y diseño en la Mac (k6 + Playwright)",
+  "scripts": {
+    "informe": "python3 bin/report.py"
+  }
+}

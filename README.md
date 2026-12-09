@@ -1,5 +1,10 @@
 <div align="center">
 
+<picture>
+  <source srcset="docs/imagens/logos/logo-mark.svg" type="image/svg+xml">
+  <img src="docs/imagens/logos/logo-mark-512.png" alt="models-apk" width="180">
+</picture>
+
 # models-apk
 
 **Tus aplicaciones Android, como aplicaciones nativas de Linux.**

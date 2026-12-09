@@ -22,6 +22,7 @@ const APP_ID: &str = "io.github.apkstart.Settings";
 type Nav = Rc<dyn Fn(&str)>;
 
 fn main() -> gtk::glib::ExitCode {
+    gtk::Window::set_default_icon_name("io.github.apkstart");
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run()

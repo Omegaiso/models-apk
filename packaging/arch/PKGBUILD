@@ -40,6 +40,11 @@ package() {
     install -Dm644 "$srcdir/io.github.apkstart.Settings.desktop" \
         "$pkgdir/usr/share/applications/io.github.apkstart.Settings.desktop"
 
+    for size in 32 48 64 128 256; do
+        install -Dm644 "packaging/icons/hicolor/${size}x${size}/apps/io.github.apkstart.png" \
+            "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/io.github.apkstart.png"
+    done
+
     sed 's|@APKSTARTD@|/usr/bin/apkstartd|g' \
         packaging/systemd/apkstartd.service.in \
         > "$srcdir/apkstartd.service"

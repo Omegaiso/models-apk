@@ -1,5 +1,7 @@
 # AGENTS.md — models-apk (ApkStart Linux)
 
+> **Builds y pruebas:** se ejecutan en la Mac con el skill `mac-build` (`macbuild`), no en este equipo. Los comandos de abajo son la referencia de qué ejecutar en la Mac; no generes `target/` ni `node_modules/` locales. `cargo fmt --all --check` sí puede ejecutarse en local.
+
 ## Contexto que no se deduce de los nombres
 
 - Proyecto/repo: **models-apk** (`github.com/Omegaiso/models-apk`). Los identificadores internos siguen siendo `apkstart-*` y el binario `apkstart`; no hagas un rename masivo sin migrar configuración, SQLite, `.desktop` y `app_id`.

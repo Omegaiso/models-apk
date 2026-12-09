@@ -50,6 +50,14 @@ sed "s|@APKSTART_SETTINGS@|$PREFIX/bin/apkstart-settings|g" \
     "$SCRIPT_DIR/desktop/apkstart-settings.desktop.in" > "$tmp_settings"
 install -Dm644 "$tmp_settings" "$PREFIX/share/applications/io.github.apkstart.Settings.desktop"
 
+for size in 32 48 64 128 256; do
+    install -Dm644 "$SCRIPT_DIR/icons/hicolor/${size}x${size}/apps/io.github.apkstart.png" \
+        "$PREFIX/share/icons/hicolor/${size}x${size}/apps/io.github.apkstart.png"
+done
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$PREFIX/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
+
 sed "s|@APKSTARTD@|$PREFIX/bin/apkstartd|g" \
     "$SCRIPT_DIR/systemd/apkstartd.service.in" > "$tmp_service"
 install -Dm644 "$tmp_service" "$PREFIX/lib/systemd/user/apkstartd.service"

@@ -96,6 +96,11 @@ sed 's|@APKSTART_SETTINGS@|/usr/bin/apkstart-settings|g' \
 install -Dm644 "$STAGING/io.github.apkstart.Settings.desktop" \
     "$PKG_ROOT/usr/share/applications/io.github.apkstart.Settings.desktop"
 
+for size in 32 48 64 128 256; do
+    install -Dm644 "$REPO_ROOT/packaging/icons/hicolor/${size}x${size}/apps/io.github.apkstart.png" \
+        "$PKG_ROOT/usr/share/icons/hicolor/${size}x${size}/apps/io.github.apkstart.png"
+done
+
 # Servicio de usuario y activacion D-Bus.
 sed 's|@APKSTARTD@|/usr/bin/apkstartd|g' \
     "$REPO_ROOT/packaging/systemd/apkstartd.service.in" \

@@ -4,6 +4,9 @@ use adw::prelude::*;
 use gtk4 as gtk;
 use libadwaita as adw;
 
+/// Marca embebida para la app (256×256, sin fondo).
+const BRAND_LOGO: &[u8] = include_bytes!("../assets/logo-mark-256.png");
+
 const CSS: &str = r#"
 .card {
   background-color: @card_bg_color;
@@ -49,8 +52,7 @@ const CSS: &str = r#"
 
 flowboxchild { padding: 0; background-color: transparent; }
 
-.brand-mark { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 12px; }
-.brand-mark.large { border-radius: 16px; }
+.brand-mark { background-color: transparent; }
 
 .processes { background: transparent; }
 .process-row { padding: 3px 0; }
@@ -275,7 +277,7 @@ pub fn flow_add(flow: &gtk::FlowBox, child: &impl IsA<gtk::Widget>, min_width: i
     flow.insert(child, -1);
 }
 
-pub fn brand_mark(size: i32, icon: &str) -> gtk::CenterBox {
+pub fn brand_mark(size: i32, _icon: &str) -> gtk::CenterBox {
     let mark = gtk::CenterBox::new();
     mark.set_size_request(size, size);
     mark.add_css_class("brand-mark");
@@ -284,8 +286,11 @@ pub fn brand_mark(size: i32, icon: &str) -> gtk::CenterBox {
     }
     mark.set_halign(gtk::Align::Center);
     mark.set_valign(gtk::Align::Center);
-    let image = gtk::Image::from_icon_name(icon);
-    image.set_pixel_size((size as f64 * 0.5).round() as i32);
+    let bytes = gtk::glib::Bytes::from_static(BRAND_LOGO);
+    let texture = gtk::gdk::Texture::from_bytes(&bytes).expect("logo embebido");
+    let image = gtk::Image::new();
+    image.set_from_paintable(Some(&texture));
+    image.set_pixel_size(size);
     mark.set_center_widget(Some(&image));
     mark
 }

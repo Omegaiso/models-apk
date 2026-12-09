@@ -72,6 +72,7 @@ rm -f "$PREFIX/share/applications/io.github.apkstart.install.desktop" \
       "$PREFIX/share/applications/io.github.apkstart.Settings.desktop" \
       "$PREFIX/lib/systemd/user/apkstartd.service" \
       "$PREFIX/share/dbus-1/services/org.apkstart.Manager1.service"
+find "$PREFIX/share/icons/hicolor" -type f -path '*/apps/io.github.apkstart.png' -delete 2>/dev/null || true
 
 rm -f /etc/udev/rules.d/99-apkstart-usb.rules
 if command -v udevadm >/dev/null 2>&1; then
@@ -90,7 +91,8 @@ if [ -n "$USER_NAME" ]; then
         find "$HOME_DIR/.local/share/applications" -maxdepth 1 -type f \
             -name 'io.github.apkstart.*.desktop' -delete 2>/dev/null || true
         find "$HOME_DIR/.local/share/icons/hicolor" -type f \
-            -path '*/apps/io.github.apkstart.*.png' -delete 2>/dev/null || true
+            \( -path '*/apps/io.github.apkstart.png' -o -path '*/apps/io.github.apkstart.*.png' \) \
+            -delete 2>/dev/null || true
         user_run xdg-mime default '' application/vnd.android.package-archive >/dev/null 2>&1 || true
         user_systemctl daemon-reload
         if [ "$PURGE" -eq 1 ]; then

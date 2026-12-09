@@ -1,14 +1,29 @@
 #!/usr/bin/env bash
 # Abre btop en la Mac mini por SSH con TTY.
-# MAC_HOST permite usar otra IP/host si cambia la LAN.
+# MAC_HOST fuerza un host; si no, prueba Ethernet, Wi-Fi y mDNS.
 set -euo pipefail
 
-MAC_HOST="${MAC_HOST:-192.168.184.58}"
-exec ssh -t \
-    -i "$HOME/.config/devlink/id_ed25519" \
-    -o IdentitiesOnly=yes \
-    -o UserKnownHostsFile="$HOME/.config/devlink/known_hosts" \
-    -o StrictHostKeyChecking=accept-new \
-    -o LogLevel=ERROR \
-    "smartautomata@${MAC_HOST}" \
-    'exec /opt/homebrew/bin/btop'
+HOSTS=()
+if [ -n "${MAC_HOST:-}" ]; then
+    HOSTS+=("$MAC_HOST")
+fi
+HOSTS+=("192.168.184.249" "192.168.181.80" "macmini.local")
+
+SSH_OPTS=(
+    -i "$HOME/.config/devlink/id_ed25519"
+    -o IdentitiesOnly=yes
+    -o UserKnownHostsFile="$HOME/.config/devlink/known_hosts"
+    -o StrictHostKeyChecking=accept-new
+    -o LogLevel=ERROR
+    -o ConnectTimeout=4
+)
+
+for host in "${HOSTS[@]}"; do
+    if ssh "${SSH_OPTS[@]}" -o BatchMode=yes "smartautomata@${host}" true 2>/dev/null; then
+        exec ssh -t "${SSH_OPTS[@]}" "smartautomata@${host}" \
+            'exec /opt/homebrew/bin/btop'
+    fi
+done
+
+echo "mac-btop: no se pudo conectar a la Mac (probados: ${HOSTS[*]})" >&2
+exit 1
